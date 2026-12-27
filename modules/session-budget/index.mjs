@@ -27,7 +27,7 @@ function dayKey(d = new Date()) {
 export default {
   id: 'session-budget',
   name: '会话预算',
-  version: '1.2.0',
+  version: '1.2.1',
   api: 1,
   description: '看每个聊天的真实 token 用量；手动/按需先留纸条再重置会话，支持历史超限会话兜底归档',
 
@@ -141,8 +141,12 @@ export default {
         const rows = mi.recentByChat(chatId, 40) || []
         const peerLabel = String(chatId || '').startsWith('group:') ? '群友' : '对方'
         return rows
-          .filter((r) => r && String(r.text || '').trim())
+          // recentByChat 在 SQL 里限定 chatId。保留来源，拒绝外部适配器返回的异域行。
+          .filter((r) => r && (r.chatId == null || r.chatId === chatId)
+            && (r.role === 'user' || r.role === 'assistant') && String(r.text || '').trim())
           .map((r) => ({
+            chatId,
+            source: 'message-index',
             t: Number(r.at) || 0,
             who: r.role === 'assistant' ? 'bot' : peerLabel,
             text: String(r.text || ''),
@@ -186,10 +190,12 @@ export default {
 
         let saved = false
         let noteStatus = '已留下连续性纸条'
-        const hasIncoming = lines.some((l) => l && l.who !== 'bot' && l.who !== '她' && l.who !== '我')
+        const eligible = continuity.canSummarize?.(chat, lines)
+        const hasIncoming = eligible ?? lines.some((l) => l && (l.uid || (l.who !== 'bot' && l.who !== '她' && l.who !== '我')))
         if (lines.length && hasIncoming) {
-          saved = await continuity.updateChat(chat, lines, { force: true })
-          if (!saved && !stale) return { ok: false, message: '没能留下连续性纸条，先不轮转' }
+          saved = await continuity.updateChat(chat, lines, { force: true, rotation: true })
+          // 有可信的历史发言但模型或落盘失败，也应保留当前会话等下次重试。
+          if (!saved && (!stale || eligible)) return { ok: false, message: '没能留下连续性纸条，先不轮转' }
           if (!saved && stale) noteStatus = '历史纸条生成跳过（将直接重置）'
         } else if (!stale) {
           return { ok: false, message: '今天没有可整理的聊天，先不轮转' }
@@ -256,7 +262,7 @@ export default {
           if (!entry?.sessionId) continue
           const usage = await usageOf(chatId)
           if (!usage.ok) {
-            if (Date.now() - lastUsageErrorAt > 3600000) {
+            if (Date.now() - lastUsageErrorAt > 3_600_000) {
               lastUsageErrorAt = Date.now()
               api.log.warn('会话预算读不到真实用量，未执行轮转：' + usage.error)
             }

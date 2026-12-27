@@ -464,7 +464,7 @@ export function applyPurposeOutcome(state, {
     confidence: goal?.confidence ?? planned?.confidence ?? null,
   });
 
-  const retry = !['sent', 'partial', 'quiet', 'skipped', 'silent'].includes(state.lastOutcome)
+  const retry = !['sent', 'partial', 'quiet', 'skipped', 'silent', 'duplicate'].includes(state.lastOutcome)
     && Number(state.attempts) < Number(config.maxAttempts);
   state.nextFireAt = retry
     ? now + Math.max(MINUTE, Number(config.retryMs) || DEFAULT_PURPOSE_CONFIG.retryMs)
@@ -766,11 +766,82 @@ export function isDuplicateText(text, history = [], threshold = 0.55) {
   if (!target) return true;
   for (const h of history) {
     if (!h) continue;
-    if (textSimilarity(target, h.purpose || '') >= threshold) return true;
-    if (textSimilarity(target, h.planned || '') >= threshold) return true;
-    if (h.text && textSimilarity(target, h.text) >= threshold) return true;
+    for (const prior of [h.purpose, h.planned, h.text]) {
+      if (!prior || textSimilarity(target, prior) < threshold) continue;
+      if (!topicConflict(topicFeatures(target), topicFeatures(prior))) return true;
+    }
   }
   return false;
+}
+
+// 只做本地相似度判断。保留数值、否定与进度，免得把“还没到”误当成“已经到”。
+const segmenter = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter('zh-Hans', { granularity: 'word' }) : null;
+const filler = new Set(['我', '我在', '我去', '你', '今天', '刚才', '刚刚', '然后', '一起', '一起去', '一个', '一下', '啦', '啊', '呢', '吧', '呀', '了', '的', '在', '又', '和', '着', '去', '里']);
+
+function topicFeatures(value) {
+  const raw = String(value ?? '').slice(0, 260).normalize('NFKC').toLowerCase()
+    .replace(/^(?:在小镇决定|小镇动态|鱼缸岛近况)\s*[:：]\s*/, '')
+    .replace(/散散步|散了个步|散个步/g, '散步')
+    .replace(/去串门|上门拜访|串了个门/g, '串门')
+    .replace(/刚刚|刚才/g, '').replace(/一块儿/g, '一起');
+  const flat = raw.replace(/[^\p{L}\p{N}]+/gu, '');
+  const words = new Set();
+  if (segmenter) {
+    for (const part of segmenter.segment(raw)) {
+      if (part.isWordLike && !filler.has(part.segment)) words.add(part.segment);
+    }
+  }
+  const bigrams = tokenSet(raw);
+  const quantities = raw.match(/\d+(?:\.\d+)?|[一二三四五六七八九十百千万两]+(?=[件次个条只份元块枚张杯朵颗天小时分])/g);
+  const polarity = /没有|不想|未能|还没|没能|失败|输掉|拒绝|取消|不去|没去|没来|没买|没完成/.test(flat);
+  const future = /明天|准备|计划|打算|将要|等会|待会|下次/.test(flat);
+  const content = new Set(flat.replace(/今天|刚才|一起|来自|一下|然后|[我的在和了着去又里啊呀吧呢啦哦]/g, ''));
+  return { flat, content, words, bigrams, polarity, future, quantities: quantities?.join(',') || '' };
+}
+
+function common(a, b) {
+  let n = 0;
+  for (const term of a) if (b.has(term)) n++;
+  return n;
+}
+
+// 除去语气词后，若双方都有不可替代的新字，优先保留更新。
+function topicConflict(a, b) {
+  if (a.quantities !== b.quantities || a.polarity !== b.polarity || a.future !== b.future) return true;
+  return common(a.content, b.content) < Math.min(a.content.size, b.content.size);
+}
+
+function similarFeatures(a, b) {
+  if (!a.flat || !b.flat) return false;
+  if (a.flat === b.flat) return true;
+  if (topicConflict(a, b)) return false;
+  const len = Math.min(a.flat.length, b.flat.length);
+  if (len < 5 || len < 0.48 * Math.max(a.flat.length, b.flat.length)) return false;
+  const words = common(a.words, b.words);
+  const wordDice = 2 * words / Math.max(1, a.words.size + b.words.size);
+  const pairs = common(a.bigrams, b.bigrams);
+  const pairDice = 2 * pairs / Math.max(1, a.bigrams.size + b.bigrams.size);
+  return (pairs >= 4 && pairDice >= 0.79) || (words >= 3 && wordDice >= 0.82 && pairs >= 3) || (words >= 4 && wordDice >= 0.72 && pairs >= 4) ||
+    (words >= 3 && wordDice >= 0.74 && pairDice >= 0.43);
+}
+
+// 每次调度只分词一次，不常驻保存任何聊天文本或向量。
+export function createTopicIndex(texts = []) {
+  const cache = new Map();
+  const get = value => {
+    const key = String(value ?? '').slice(0, 260);
+    if (!cache.has(key)) cache.set(key, topicFeatures(key));
+    return cache.get(key);
+  };
+  const previous = texts.filter(Boolean).map(get);
+  return {
+    same: (a, b) => similarFeatures(get(a), get(b)),
+    seen: text => {
+      const target = get(text);
+      return previous.some(item => similarFeatures(target, item));
+    },
+  };
 }
 
 const DESIRE_RE = /想玩|想吃|想买|想去|想要|好想|想试试|想学|求推荐|求带/;
@@ -1822,6 +1893,7 @@ export function minePurposeSeeds({
  * 返回 { purpose, candidates, fromPending }。
  */
 export function selectPurpose({
+  skipTopic = null,
   seeds = [],
   goals = [],
   pending = [],
@@ -1832,14 +1904,15 @@ export function selectPurpose({
   lastMasterAt = 0,
   random = Math.random,
 } = {}) {
-  const recent = (Array.isArray(history) ? history : []).slice(-10);
+  const recent = (Array.isArray(history) ? history : [])
+    .filter(h => h && (!h.outcome || h.outcome === 'sent' || h.outcome === 'partial')).slice(-10);
   const query = normalizeDrives(drives);
   const hoursSinceMaster = lastMasterAt > 0 ? Math.max(0, (now - lastMasterAt) / HOUR) : 24;
   const candidates = [];
   const add = (item, weight, fromPending) => {
     const text = clip(item?.text, 120);
     if (!text) return;
-    if (isDuplicateText(text, recent)) return;
+    if (skipTopic?.(text) || isDuplicateText(text, recent)) return;
     // 同一个目标已经主动说过：就算换了措辞也不重复。
     if (item?.goalId && recent.some((h) => h && h.goalId === item.goalId)) return;
     // 同一件 B站 视频 / 同一条记忆已经用过：就算措辞不同也换一个，别复读。

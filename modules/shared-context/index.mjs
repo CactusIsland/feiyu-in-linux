@@ -17,7 +17,7 @@ export default {
   name: '共享上下文',
   version: '1.0.1',
   api: 1,
-  description: '跨聊天的近期上下文：任何聊天都能看到别处刚聊了什么（严格受字符预算控制）',
+  description: '只有主人私聊能参考其他会话的近期摘要，群之间不自动传递聊天原文',
   defaults: { maxChars: 420 },
 
   setup(api) {
@@ -56,10 +56,7 @@ export default {
       const rows = s.items.filter((x) => {
         if (x.at < since || x.chatId === excludeChatId) return false
         if (!chat) return true
-        // 主人私聊可以看到全部；群聊只能看到别的群（不带任何私聊内容）；别人的私聊不串
-        if (isOwnerChat(chat)) return true
-        if (chat.kind === 'group') return String(x.chatId || '').startsWith('group:')
-        return false
+        return isOwnerChat(chat) && !!api.config().ownerQQ && chat.chatId==='private:'+api.config().ownerQQ
       }).slice(-DIGEST_LINES)
       if (!rows.length) return ''
       const fallbackMax = Math.max(120, Number(api.settings?.()?.maxChars) || 420)

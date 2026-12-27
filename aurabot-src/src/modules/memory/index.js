@@ -21,6 +21,9 @@ export default {
     api.on('prompt', (content, info) => {
       try {
         if (!info || !info.chat || info.chat.kind === 'system' || !Array.isArray(content)) return content
+        const cue = api.use?.('cue-recall')?.cueText?.(info.queryText, info.prevText)
+        const range = cue && api.use?.('memory-hybrid')?.planRecall?.(cue)
+        if (range?.from || range?.error) return content
         const hint = memory.recallHint(info.chat, info.queryText || '', info.prevText || '')
         if (!hint) return content
         return [{ type: 'text', text: hint }, ...content]

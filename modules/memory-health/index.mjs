@@ -138,6 +138,13 @@ export default {
         checkedAt: Date.now(),
         hotActive: memMod?.list ? memMod.list('').filter((x) => !x.invalidAt).length : hotActive,
         profilesCount,
+        consolidation: {
+          pendingDays: Number(memRaw.lastConsolidate?.pendingDays)||0,
+          pendingChats: Number(memRaw.lastConsolidate?.pendingChats)||0,
+          heldChats: Number(memRaw.lastConsolidate?.heldChats)||0,
+          pendingProfiles: Array.isArray(memRaw.pendingProfiles)?memRaw.pendingProfiles.length:0,
+          unreadable: Number(memRaw.lastConsolidate?.unreadable)||0,
+        },
         insightsCount,
         factCards: { active: fcActive, expired: fcExpired, syncedMemIds: (fc.syncedMemIds || []).length },
         reminders: { pending: remPending, failed: remFailed, total: (rem.items || []).length },
@@ -156,6 +163,11 @@ export default {
       const cfg = api.settings()
       const m = collectMetrics()
       const alerts = []
+      const queue=m.consolidation
+      if (queue.unreadable || queue.pendingProfiles || queue.pendingDays) {
+        alerts.push({level:queue.unreadable?'error':'warn',key:'consolidation',
+          msg:'待整理 '+queue.pendingDays+' 天，待处理会话 '+queue.pendingChats+' 个，档案 '+queue.pendingProfiles+' 份，读取异常 '+queue.unreadable+' 份'})
+      }
 
       // 1) Node 版本 (node:sqlite experimental 警告/兼容锚点)
       const major = Number(String(process.version || '').replace(/^v/, '').split('.')[0]) || 0

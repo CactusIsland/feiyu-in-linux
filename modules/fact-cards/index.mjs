@@ -7,6 +7,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { installOwnerCommands } from './owner-controls.mjs'
 import { join } from 'node:path'
 
 const DSH = process.env.DSH_HOME || '/root/.dsh'
@@ -77,7 +78,7 @@ export function normalizeSlot(rawSlot, { strict = false } = {}) {
 export default {
   id: 'fact-cards',
   name: '结构化记忆卡',
-  version: '1.1.0',
+  version: '1.2.0',
   api: 1,
   description: '提炼主人/自己/熟人的结构化偏好与事实槽位，强校验槽位枚举、来源过滤、双时间记录与版本链',
 
@@ -109,7 +110,8 @@ export default {
     }
 
     function load() {
-      const st = readJson(FILE, { version: 1, syncedMemIds: [], cards: [] })
+      const st = existsSync(FILE) ? readJson(FILE, null) : { version: 1, syncedMemIds: [], cards: [] }
+      if (!st || !Array.isArray(st.cards)) throw new Error('事实卡格式异常，保留原文件')
       let dirty = false
       const activeSlotWinner = new Map()
       for (const c of st.cards || []) {
@@ -130,7 +132,7 @@ export default {
           if (prev) {
             const curTs = Number(c.updatedAt || c.validFrom) || 0
             const prevTs = Number(prev.updatedAt || prev.validFrom) || 0
-            if (curTs >= prevTs) {
+            if (Boolean(c.confirmed)!==Boolean(prev.confirmed) ? !!c.confirmed : curTs >= prevTs) {
               prev.validTo = curTs || Date.now()
               activeSlotWinner.set(key, c)
             } else {
@@ -157,7 +159,10 @@ export default {
     }
 
     /** 新增/合并/顶替一条结构化事实卡，禁止跨槽覆盖，记录 validFrom/validTo 与 recordedAt/invalidatedAt。 */
-    function upsertCard({ entity = 'owner', entityName = '主人', slot = '特征', value, scope = 'owner', action = 'supersede', evidenceId = '' }) {
+    const nextId = ()=>'fc-'+randomUUID().slice(0,8)
+    const refresh = ()=>{try { api.use?.('memory-hybrid')?.scheduleSync?.('fact-cards') } catch {}}
+    const saveError = () => ({ok:false,reason:'write',message:'写入失败，保留原记录。'})
+    function upsertCard({ entity = 'owner', entityName = '', slot = '特征', value, scope = 'owner', action = 'supersede', evidenceId = '', confirmed = false, evidenceAt = 0 }) {
       const val = String(value || '').replace(/\s+/g, ' ').trim().slice(0, 140)
       const sl = normalizeSlot(slot, { strict: true })
       const { entity: ent, entityName: entName } = normalizeEntity(entity, entityName)
@@ -171,22 +176,29 @@ export default {
       const existing = st.cards.find((c) => !Number(c.validTo) && c.entity === ent && c.slot === sl)
 
       if (existing) {
+        if (existing.confirmed && !confirmed) return {ok:false,reason:'confirmed',message:'此项已经由本人确认。请让本人通过 /更正记忆 修改。'}
+        if (evidenceId && evidenceAt>0 && evidenceAt < (existing.evidenceAt || existing.updatedAt || existing.validFrom || 0))
+          return {ok:false,reason:'stale-evidence',message:'已有更新依据。'}
         if (action === 'merge' && existing.value !== val) {
           const merged = existing.value.includes(val) ? existing.value : `${existing.value}；${val}`.slice(0, 140)
           existing.value = merged
-          if (existing.scope === 'public' && (ent !== 'self' || !isSafePublicText(merged))) {
+          if (existing.scope === 'public' && (sc!=='public' || ent !== 'self' || !isSafePublicText(merged))) {
             existing.scope = 'owner'
           }
           existing.updatedAt = now
           if (evidenceId) existing.evidenceIds = Array.from(new Set([...(existing.evidenceIds || []), evidenceId])).slice(-8)
-          save(st)
+          if (evidenceAt>0) existing.evidenceAt=evidenceAt
+          if (!save(st)) return saveError()
           try { api.use?.('memory-hybrid')?.scheduleSync?.('fact-cards') } catch {}
           return { ok: true, action: 'merged', card: existing }
         }
-        if (existing.value === val) {
+        if (existing.value === val && (!confirmed || existing.confirmed)) {
+          if (sc!=='public') existing.scope='owner'
           existing.updatedAt = now
           if (evidenceId) existing.evidenceIds = Array.from(new Set([...(existing.evidenceIds || []), evidenceId])).slice(-8)
-          save(st)
+          if (evidenceAt>0) existing.evidenceAt=evidenceAt
+          if (!save(st)) return saveError()
+          refresh()
           return { ok: true, action: 'unchanged', card: existing }
         }
         // supersede：严格只在同一 (entity, slot) 内过期旧卡片，保留双时间字段与版本链
@@ -195,7 +207,9 @@ export default {
       }
 
       const card = {
-        id: 'fc-' + randomUUID().slice(0, 8),
+        id: nextId(),
+        confirmed: Boolean(confirmed),
+        evidenceAt: Number(evidenceAt)||now,
         entity: ent,
         entityName: entName,
         slot: sl,
@@ -210,7 +224,7 @@ export default {
         updatedAt: now,
       }
       st.cards.push(card)
-      save(st)
+      if (!save(st)) return saveError()
       try { api.use?.('memory-hybrid')?.scheduleSync?.('fact-cards') } catch {}
       return { ok: true, action: existing ? 'superseded' : 'added', card, expiredId: existing?.id || '' }
     }
@@ -225,14 +239,14 @@ export default {
         if (Number(c.validTo)) continue
         const matchId = c.id === entityOrId
         const matchSlot = (c.entity === entityOrId || c.entityName === entityOrId) && (!normSl || normalizeSlot(c.slot) === normSl)
-        if (matchId || matchSlot) {
+        if ((matchId || matchSlot) && !c.confirmed) {
           c.validTo = now
           c.invalidatedAt = now
           count++
         }
       }
       if (count) {
-        save(st)
+        if (!save(st)) return {...saveError(),expired:0}
         try { api.use?.('memory-hybrid')?.scheduleSync?.('fact-cards') } catch {}
       }
       return { ok: true, expired: count }
@@ -274,7 +288,7 @@ export default {
     }
 
     async function syncFromMemories(opts = {}) {
-      if (syncing || api.settings().enabled === false) return { ok: false, message: '跳过' }
+      if (syncing || api.settings().enabled === false || api.config().memory?.enabled===false) return { ok: false, message: '跳过' }
       syncing = true
       try {
         const oqq = ownerQQ()
@@ -320,27 +334,46 @@ export default {
           return { ok: false, processed: 0, applied: 0, error: 'JSON 解析失败', activeCount: activeCards().length }
         }
 
+        // Model extraction is asynchronous. Reject invented ids, changed source text and revoked evidence.
+        if (api.config().memory?.enabled===false || api.settings().enabled===false) return {ok:false,processed:0,applied:0,message:'已关闭'}
+        const current = readJson(MEM_FILE, null)
+        const latest = new Map((Array.isArray(current) ? current : current?.items || [])
+          .filter(x=>x?.id&&!x.invalidAt).map(x=>[String(x.id),x]))
+        const evidence = new Map(candidates.filter(x=>{
+          const v=latest.get(String(x.id))
+          return x.id && v && ['text','chatId','scope','about','source','at','updatedAt'].every(k=>v[k]===x[k])
+        }).map(x=>[String(x.id),x]))
+        const timeOf = x => Number(x?.at || x?.updatedAt) || 0
+        const ordered = parsed.filter(x=>evidence.has(String(x?.memId||'').trim()))
+          .sort((a,b)=>timeOf(evidence.get(String(a.memId).trim()))-timeOf(evidence.get(String(b.memId).trim())))
         let applied = 0
         const handledIds = new Set()
-        for (const it of parsed) {
+        for (const it of ordered) {
           if (!it || typeof it !== 'object') continue
           const mid = String(it.memId || '').trim()
+          if (!mid || handledIds.has(mid)) continue
           if (it.skip) {
             if (mid) handledIds.add(mid)
             continue
           }
-          if (!it.value || !it.slot) continue
+          if (typeof it.value !== 'string' || !it.value.trim() || !it.slot) continue
+          const basis=evidence.get(mid)
+          if (!timeOf(basis) && activeCards(it.entity || 'owner').some(c=>c.slot===normalizeSlot(it.slot))) {
+            handledIds.add(mid)
+            continue
+          }
           const r = upsertCard({
             entity: it.entity || 'owner',
-            entityName: it.entityName || '主人',
+            entityName: it.entityName || '',
             slot: it.slot,
             value: it.value,
-            scope: it.scope === 'public' && it.entity === 'self' ? 'public' : 'owner',
+            scope: it.scope === 'public' && it.entity === 'self' && basis.scope === 'global' && !basis.chatId ? 'public' : 'owner',
             action: it.action === 'merge' ? 'merge' : 'supersede',
             evidenceId: mid,
+            evidenceAt: timeOf(basis),
           })
           if (r.ok) applied++
-          if (mid) handledIds.add(mid)
+          if (r.ok || r.reason === 'stale-evidence' || r.reason === 'confirmed') handledIds.add(mid)
         }
 
         if (!handledIds.size) {
@@ -351,15 +384,18 @@ export default {
         const stAfter = load()
         stAfter.syncedMemIds = Array.from(new Set([...(stAfter.syncedMemIds || []), ...handledIds])).slice(-3000)
         stAfter.lastSyncAt = Date.now()
-        save(stAfter)
+        if (!save(stAfter)) return {...saveError(),processed:0,applied}
         return { ok: true, processed: handledIds.size, applied, activeCount: activeCards().length }
       } finally {
         syncing = false
       }
     }
 
+    installOwnerCommands(api,{load,save,normalizeSlot,validSlots:VALID_SLOTS,upsertCard,nextId,refresh})
     api.tool((where) => {
-      if (!where || where.level !== 'full' || where.chat?.kind !== 'private') return []
+      if (!where || where.level !== 'full' || where.chat?.kind !== 'private' || !ownerQQ() ||
+          where.chat.chatId !== 'private:'+ownerQQ() ||
+          (where.chat.userId && String(where.chat.userId)!==ownerQQ())) return []
       return api.defineTool({
         name: 'fact_update',
         description: '更新或废止一条关于主人/自己/熟人的核心长期事实卡（如搬家、改口味、换称呼、改设定），同槽位旧事实会自动标为过时不再冲突。',
@@ -376,7 +412,8 @@ export default {
           const entity = /^(主人|我|owner)$/i.test(en) ? 'owner' : /^(自己|大肥鱼|self)$/i.test(en) ? 'self' : `person:${en}`
           if (action === 'expire') {
             const r = expireCard(entity, slot)
-            return { ok: true, message: `已将 ${en}·${slot} 的 ${r.expired} 条旧卡片标为过时。` }
+            if (!r.ok || !r.expired) return {...r,ok:false,message:r.message||'没有可废止的普通卡。本人更正过的卡请用 /撤回更正。'}
+            return { ok: true, message: '旧卡片已标为过时。' }
           }
           const r = upsertCard({
             entity,
@@ -395,8 +432,8 @@ export default {
     // 主人私聊注入简洁有效核心卡；群聊/他人私聊严格只注入 scope='public' 自身公开设定
     api.context(({ chat } = {}) => {
       try {
-        if (!api.settings().enabled || !chat || chat.kind === 'system') return ''
-        const isOwner = chat.kind === 'private' && String(chat.userId || '') === ownerQQ()
+        if (api.config().memory?.enabled === false || !api.settings().enabled || !chat || chat.kind === 'system') return ''
+        const isOwner = ownerQQ() && chat.kind === 'private' && String(chat.userId || '') === ownerQQ() && chat.chatId==='private:'+ownerQQ()
         const cards = activeCards()
         if (!cards.length) return ''
         if (!isOwner) {
@@ -405,15 +442,17 @@ export default {
           const txt = pub.map((c) => `${c.slot}：${c.value}`).join('；').slice(0, 120)
           return `【你自己的公开设定】${txt}`
         }
-        const ownerCards = cards.filter((c) => c.entity === 'owner').slice(-6)
+        const ownerCards = cards.filter((c) => c.entity === 'owner')
+          .sort((a,b)=>Number(!!b.confirmed)-Number(!!a.confirmed) || b.updatedAt-a.updatedAt).slice(0,6)
         const selfCards = cards.filter((c) => c.entity === 'self').slice(-4)
         const otherCards = cards.filter((c) => c.entity !== 'owner' && c.entity !== 'self').slice(-3)
         const ordered = [...ownerCards, ...selfCards, ...otherCards]
         if (!ordered.length) return ''
         const maxC = Math.max(120, Number(api.settings().maxContextChars) || 260)
         let out = '【核心事实档案（当前有效）】'
+        if (ownerCards.some(x=>x.confirmed)) out += '本人确认的内容优先于旧记录。'
         for (const c of ordered) {
-          const seg = `${c.entityName}·${c.slot}：${c.value}`
+          const seg = (c.confirmed ? '本人确认·' : '') + c.entityName+'·'+c.slot+'：'+c.value
           if (out.length + seg.length + 1 > maxC) break
           out += (out.endsWith('】') ? '' : '；') + seg
         }
@@ -441,7 +480,7 @@ export default {
     })
 
     api.every(Math.max(1, Number(api.settings().syncHours) || 6) * HOUR, () => { syncFromMemories().catch(() => {}) }, '结构化记忆卡增量提炼')
-    api.log.info('结构化记忆卡 v1.1.0 已挂上（槽位枚举强校验 + 群聊口嗨屏蔽 + 双时间字段）')
+    api.log.info('结构化记忆卡 v1.2.0 已挂上（证据校验、主人更正与撤回）')
     return { upsertCard, expireCard, activeCards, syncFromMemories, normalizeSlot, VALID_SLOTS }
   },
 }

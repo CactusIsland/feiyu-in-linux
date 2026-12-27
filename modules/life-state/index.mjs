@@ -8,7 +8,7 @@
 //
 // 面板可调作息和衰减速度；主人可以用 /身体 /喂饭 /睡觉 /起床。
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 
 const HOUR = 3600_000
@@ -22,6 +22,7 @@ function clockMinutes(text, fallback) {
 // 北京时间的每日边界不依赖服务器进程的 TZ。
 const DAY = 24 * HOUR
 const MINUTE = 60_000
+const MAX_MEALS = 42
 const localDay = at => Math.floor((at + 8 * HOUR) / DAY) * DAY - 8 * HOUR
 function nextClock(at, minute) {
   const t = localDay(at) + minute * MINUTE
@@ -48,7 +49,7 @@ function amount(value, fallback) {
 export default {
   id: 'life-state',
   name: '作息与身体',
-  version: '1.1.0',
+  version: '1.2.0',
   api: 1,
   description: '管理精力、饥饿和睡眠。睡觉时暂停主动活动，仍可回复主人。',
 
@@ -102,9 +103,39 @@ export default {
       lastMoodNudge: 0,
     }
     try { state = { ...state, ...(JSON.parse(readFileSync(file(), 'utf8')) || {}) } } catch (error) {}
+    // 只从当前版本起记实际进食。旧版 lastMeal 继续约束间隔，不据此推测早先吃过什么。
+    // 与身体数值同一次落盘；明细只给本地厨房，避免发到普通状态页或聊天上下文。
+    const previous = state.mealLog
+    delete state.mealLog
+    const journal = {
+      since: Number.isFinite(previous?.since) && previous.since > 0 ? previous.since : Date.now(),
+      entries: Array.isArray(previous?.entries) ? previous.entries.slice(-MAX_MEALS) : [],
+    }
+    function journalRow(at, dishId, source) {
+      const id = typeof dishId === 'string' && /^[a-z][a-zA-Z0-9]{0,23}$/.test(dishId) ? dishId : 'other'
+      return { at, dishId: id, source: ['owner', 'ai', 'body'].includes(source) ? source : 'other' }
+    }
+    function recentMeals() {
+      const now = Date.now()
+      const cutoff = localDay(now) - 6 * DAY
+      return journal.entries
+        .filter(row => Number.isFinite(row?.at) && row.at >= cutoff && row.at <= now)
+        .slice(-MAX_MEALS)
+        .map(row => journalRow(row.at, row.dishId, row.source))
+    }
+    function mealHistory() {
+      return { since: journal.since, entries: recentMeals() }
+    }
     const save = () => {
       state.at = Date.now()
-      try { writeFileSync(file(), JSON.stringify(state, null, 2)) } catch (error) { api.log.warn('身体状态写入失败：' + error.message) }
+      journal.entries = recentMeals()
+      const path = file()
+      try {
+        writeFileSync(path + '.tmp', JSON.stringify({ ...state, mealLog: journal }, null, 2), { mode: 0o600 })
+        renameSync(path + '.tmp', path)
+      } catch (error) {
+        api.log.warn('身体状态写入失败：' + error.message)
+      }
     }
 
     const petAnim = (text, anim) => {
@@ -225,6 +256,8 @@ export default {
       state.lastMealFood = food
       state.lastMealSource = source
       state.lastMealClip = clip
+      const dishId = opts.recipeId || (food === '白米饭' ? 'rice' : 'other')
+      journal.entries.push(journalRow(state.lastMeal, dishId, source))
       save()
       try { api.use('mood')?.nudge?.(0.2, '吃到' + food) } catch (error) {}
       if (!isAsleep()) {
@@ -300,6 +333,6 @@ export default {
     catchUp()
     api.log.info('作息与身体已挂上（精力/饥饿/睡眠，只影响语气）')
 
-    return { state: currentState, isAsleep, nextWakeAt, feed, sleep, wake, catchUp, statusText }
+    return { state: currentState, isAsleep, nextWakeAt, feed, mealHistory, sleep, wake, catchUp, statusText }
   },
 }

@@ -56,21 +56,19 @@ export default {
     const ownerQQ = () => String(api.config().ownerQQ || '')
     const lastInjected = new Map() // chatId -> [{ id, at }]
 
-    const isOwnerChat = (chat) => Boolean(chat) && chat.kind === 'private' && String(chat.userId || '') === ownerQQ()
+    const isOwnerChat = (chat) => !!ownerQQ() && chat?.kind==='private' && String(chat.userId||'')===ownerQQ() && chat.chatId==='private:'+ownerQQ()
 
     /** 群聊只认这个群；私聊只认这个私聊；主人私聊放行全部。 */
     function allowed(row, chat) {
       if (!row || !chat) return false
       if (isOwnerChat(chat)) return true
-      return String(row.chatId || '') === String(chat.chatId || '')
+      return Boolean(chat.chatId && row.chatId===chat.chatId && row.scope!=='owner')
     }
 
     function allowedHot(it, chat) {
       if (!it || !chat) return false
       if (isOwnerChat(chat)) return true
-      if (String(it.chatId || '') === String(chat.chatId || '')) return true
-      if (String(it.source || '') === 'event' && String(it.chatId || '') === '') return true
-      return false
+      return api.lib?.('features/memory.js')?.visibleInChat?.(it,chat,ownerQQ()) ?? false
     }
 
     function recentIds(chatId) {
@@ -89,7 +87,21 @@ export default {
 
     function cueText(queryText, prevText) {
       const q = String(queryText || '')
+      const prev=String(prevText||'')
+      if (q.length<=18 && CUE.test(prev)) {
+        const plan=api.use?.('memory-hybrid')?.planRecall
+        const fresh=plan?.(q)
+        if (fresh?.from) {
+          const topic=String(fresh.topic||'').replace(/^(?:那|换成|那么|再看)/u,'').replace(/[呢吗呀啊嘛？?，。!\s]/gu,'')
+          if (topic.length>1) return q
+          const old=plan(prev)
+          if (old.topic && !old.error) return q+' '+old.topic
+        }
+        if (fresh?.error) return q
+      }
       if (CUE.test(q)) return q
+      if (/(?:聊(?:了|的)|说(?:了|的)|提到|约的|提过|还记|哪天|哪次|发(?:的|了))/.test(q) &&
+          api.use?.('memory-hybrid')?.planRecall?.(q)?.from) return q
       if (String(q).length < 12 && CUE.test(String(prevText || ''))) return String(prevText || '') + ' ' + q
       return ''
     }
@@ -135,7 +147,7 @@ export default {
       // 1) 冷记忆库（提炼过的结构化条）
       let coldResult = { items: [], needConfirm: false, candidates: [], cues: {} }
       try {
-        coldResult = cold?.searchStructured?.(query, { limit: limit + 2 })
+        coldResult = cold?.searchStructured?.(query, { limit: limit + 2, allow:item=>allowedHot(item,chat) })
           || { items: cold?.search?.(topicQ, { limit: limit + 2 }) || [], needConfirm: false, candidates: [], cues: {} }
         for (const h of coldResult.items) {
           if (!allowed(h, chat)) continue
@@ -199,26 +211,31 @@ export default {
     }
 
     async function collectAsync(query, chat) {
-      const base = collect(query, chat)
+      const hybrid = api.use?.('memory-hybrid')
+      const range = hybrid?.planRecall?.(query)
+      // The old multi-source fallback does not know about dates. Never mix it into a dated answer.
+      const dated = Boolean(range?.from || range?.error)
+      const base = dated ? { picked:[], candidates:[], topicQ:range.topic || '', range } : collect(query, chat)
+      if (range?.error) return base
       const cfg = api.settings()
       const limit = Math.max(1, Math.min(6, Number(cfg.maxItems) || 3))
-      const hybrid = api.use?.('memory-hybrid')
       if (!hybrid || typeof hybrid.searchHybrid !== 'function') return base
       try {
         const res = await hybrid.searchHybrid({
-          query: base.topicQ || query,
+          query,
           where: { level: isOwnerChat(chat) ? 'full' : 'social', chat },
-          kinds: ['cold', 'vision', 'diary', 'bili', 'hot', 'archive'],
+          kinds: ['cold', 'vision', 'diary', 'bili', 'hot', 'fact', 'archive'],
           limit: limit + 2,
           pureVecMinCos: 0.51, // 自动前置注入要求更高语义把握，避免无词面重合的误招回
           interactive: true,
           embedTimeoutMs: 2500,
         })
-        const seen = new Set(base.picked.map((r) => String(r.text || '').replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 40)))
+        if (res.current) {base.picked=[]; base.needConfirm=false; base.candidates=[]}
+        const seen = new Set(base.picked.map((r) => String(r.text || '').replace(/[\s\p{P}\p{S}]/gu, '')))
         const extra = []
         for (const it of (res?.items || [])) {
           const t = String(it.text || '').replace(/<[^>]{1,40}>/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)
-          const key = t.replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 40)
+          const key = t.replace(/[\s\p{P}\p{S}]/gu, '')
           if (!key || seen.has(key)) continue
           seen.add(key)
           extra.push({
@@ -226,7 +243,7 @@ export default {
             text: t,
             about: String(it.aboutName || ''),
             at: Number(it.at) || 0,
-            when: whenText(it.at),
+            when: dated && hybrid.localStamp ? hybrid.localStamp(it.at) : whenText(it.at),
             source: 'hybrid:' + String(it.kind || ''),
           })
         }
@@ -247,6 +264,8 @@ export default {
       const seen = recentIds(chat.chatId || '')
       const fresh = picked.filter((h) => !seen.has(h.id))
       if (!picked.length) {
+        if (result.range?.error) return '（对方提到了过去的事，'+result.range.error+' 先问清楚，别猜。）'
+        if (result.range?.from) return '（对方提到了过去的事，但在'+result.range.label+'没找到相关记录。不要用其他日期的事情替代，记不清就说明。）'
         if (hasHotMatch(topicQ, chat)) return ''
         return '（对方提到了过去的事，但你没找到具体记录。先问一句是哪件事，不要编，也不要说“我查一下记录”。）'
       }
@@ -260,7 +279,7 @@ export default {
 
     function blockFor(queryText, prevText, chat) {
       const cfg = api.settings()
-      if (!cfg.enabled || !chat || chat.kind === 'system') return ''
+      if (!cfg.enabled || !chat || chat.kind === 'system' || api.config().memory?.enabled===false) return ''
       const cue = cueText(queryText, prevText)
       if (!cue) return ''
       return formatBlock(queryText, prevText, chat, collect(cue, chat))
@@ -268,7 +287,7 @@ export default {
 
     async function blockForAsync(queryText, prevText, chat) {
       const cfg = api.settings()
-      if (!cfg.enabled || !chat || chat.kind === 'system') return ''
+      if (!cfg.enabled || !chat || chat.kind === 'system' || api.config().memory?.enabled===false) return ''
       const cue = cueText(queryText, prevText)
       if (!cue) return ''
       return formatBlock(queryText, prevText, chat, await collectAsync(cue, chat))
@@ -298,6 +317,6 @@ export default {
     // memory_search 规则统一收口到 memory-hybrid
 
     api.log.info('线索召回 v1.1.0 已挂上（冷库 + SQLite FTS5 + 混合语义召回）')
-    return { blockFor, blockForAsync, collect, collectAsync, extractTopicQuery }
+    return { blockFor, blockForAsync, collect, collectAsync, extractTopicQuery, cueText }
   },
 }

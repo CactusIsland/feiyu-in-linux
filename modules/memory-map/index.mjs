@@ -90,6 +90,7 @@ export default {
 
     function weightOf(m, pinIds) {
       const s = api.settings()
+      if (m.protected === true) return 'never'
       if (pinIds.has(String(m.id))) return 'never'
       if (s.protectPanelImport && (String(m.source) === 'panel' || String(m.source) === 'import')) return 'never'
       if (s.ownerNeverForget && isOwnerMemory(m) && Number(m.importance) >= 0.8) return 'never'

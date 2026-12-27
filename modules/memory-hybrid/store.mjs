@@ -114,7 +114,8 @@ export function openHybridStore(dbPath) {
   fixMode(dbPath)
 
   const stmt = {
-    getAllKeys: db.prepare('SELECT id, docKey, kind, textHash, vecModel, embedOk, CASE WHEN vec IS NULL THEN 0 ELSE 1 END AS hasVec FROM docs'),
+    getAllKeys: db.prepare('SELECT id, docKey, kind, refId, at, importance, metaJson, textHash FROM docs'),
+    updateMeta: db.prepare('UPDATE docs SET refId=?, at=?, importance=?, metaJson=?, updatedAt=? WHERE id=?'),
     insertDoc: db.prepare(`
       INSERT INTO docs(docKey, kind, refId, chatId, ownerOnly, publicOk, aboutName, title, text, metaJson, at, importance, textHash, vec, vecModel, embedOk, updatedAt)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?)
@@ -128,9 +129,10 @@ export function openHybridStore(dbPath) {
     deleteDoc: db.prepare('DELETE FROM docs WHERE id = ?'),
     insertFts: db.prepare('INSERT INTO docs_fts(rowid, ftsText) VALUES (?, ?)'),
     deleteFts: db.prepare('DELETE FROM docs_fts WHERE rowid = ?'),
-    updateVec: db.prepare('UPDATE docs SET vec = ?, vecModel = ?, updatedAt = ? WHERE id = ?'),
+    updateVec: db.prepare('UPDATE docs SET vec = ?, vecModel = ?, updatedAt = ? WHERE id = ? AND textHash = ? AND embedOk = 1'),
+    updateScope: db.prepare('UPDATE docs SET chatId=?, ownerOnly=?, publicOk=?, textHash=?, refId=?, at=?, importance=?, metaJson=?, updatedAt=? WHERE id=? AND embedOk=? AND kind=? AND title=? AND aboutName=? AND text=?'),
     pendingEmbeds: db.prepare(`
-      SELECT id, docKey, kind, title, aboutName, text FROM docs
+      SELECT id, docKey, kind, title, aboutName, text, textHash FROM docs
       WHERE vec IS NULL AND embedOk = 1
       ORDER BY CASE WHEN kind IN ('hot','cold','fact','bili','scholar','vision') THEN 0 ELSE 1 END, importance DESC, at DESC
       LIMIT ?
@@ -202,10 +204,24 @@ export function openHybridStore(dbPath) {
         const searchable = [item.title, item.aboutName, item.text].filter(Boolean).join(' ')
         const textHash = sha1(`${kStr}|${item.chatId || ''}|${item.ownerOnly ? 1 : 0}|${item.publicOk ? 1 : 0}|${embedOk}|${searchable}`)
         const prev = existing.get(item.docKey)
-        if (prev && prev.textHash === textHash) continue
-
-        const fts = toFtsText(searchable)
         const metaJson = JSON.stringify(item.meta || {})
+        const stamp = Number(item.at) || 0
+        const importance = Number.isFinite(item.importance) ? item.importance : 0.5
+        if (prev && prev.textHash === textHash) {
+          // A corrected date, citation or priority changes ranking but not the text embedding.
+          if (prev.at !== stamp || prev.metaJson !== metaJson || prev.importance !== importance || prev.refId !== String(item.refId || '')) {
+            stmt.updateMeta.run(String(item.refId || ''), stamp, importance, metaJson, now, prev.id)
+            updated++
+          }
+          continue
+        }
+        if (prev && stmt.updateScope.run(String(item.chatId||''),item.ownerOnly?1:0,item.publicOk?1:0,textHash,
+          String(item.refId||''),stamp,importance,metaJson,now,prev.id,embedOk,kStr,
+          String(item.title||''),String(item.aboutName||''),String(item.text||'')).changes) {
+          updated++
+          continue
+        }
+        const fts = toFtsText(searchable)
         if (!prev) {
           const info = stmt.insertDoc.run(
             item.docKey,
@@ -218,8 +234,8 @@ export function openHybridStore(dbPath) {
             String(item.title || ''),
             String(item.text || ''),
             metaJson,
-            Number(item.at) || now,
-            Number(item.importance) || 0.5,
+            stamp,
+            importance,
             textHash,
             embedOk,
             now,
@@ -237,8 +253,8 @@ export function openHybridStore(dbPath) {
             String(item.title || ''),
             String(item.text || ''),
             metaJson,
-            Number(item.at) || now,
-            Number(item.importance) || 0.5,
+            stamp,
+            importance,
             textHash,
             embedOk,
             now,
@@ -289,8 +305,8 @@ export function openHybridStore(dbPath) {
           for (let j = 0; j < batch.length; j++) {
             const blob = normalizeVec(vecs[j])
             if (!blob) continue
-            stmt.updateVec.run(blob, vecModel, now, batch[j].id)
-            embedded++
+            const applied=stmt.updateVec.run(blob,vecModel,now,batch[j].id,batch[j].textHash)
+            if (applied.changes) embedded++
           }
           stmt.setMeta.run('lastEmbedAt', String(now))
           stmt.setMeta.run('lastError', '')
@@ -310,7 +326,7 @@ export function openHybridStore(dbPath) {
     return { embedded, pending, error: lastError }
   }
 
-  function scopeClause({ ownerMode, chatId, kinds, since }) {
+  function scopeClause({ ownerMode, chatId, kinds, since, until }) {
     const clauses = []
     const params = []
     if (!ownerMode) {
@@ -327,6 +343,10 @@ export function openHybridStore(dbPath) {
       clauses.push('d.at >= ?')
       params.push(since)
     }
+    if (until > 0) {
+      clauses.push('d.at < ?')
+      params.push(until)
+    }
     return { sql: clauses.length ? clauses.join(' AND ') : '1=1', params }
   }
 
@@ -337,7 +357,7 @@ export function openHybridStore(dbPath) {
         SELECT d.id, d.docKey, d.kind, d.refId, d.chatId, d.aboutName, d.title, d.text, d.metaJson, d.at, d.importance
         FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid
         WHERE docs_fts MATCH ? AND (${scope.sql})
-        ORDER BY bm25(docs_fts)
+      ORDER BY bm25(docs_fts), d.at DESC, d.id DESC
         LIMIT ?
       `
       return db.prepare(sql).all(matchExpr, ...scope.params, fetchN)
@@ -362,26 +382,29 @@ export function openHybridStore(dbPath) {
   function vectorSearch({ queryVec, scope, fetchN = 24, minCos = 0.34 }) {
     if (!queryVec || !queryVec.length) return []
     const qF32 = queryVec instanceof Float32Array ? queryVec : new Float32Array(queryVec)
-    const rows = db.prepare(`
-      SELECT d.id, d.docKey, d.kind, d.refId, d.chatId, d.aboutName, d.title, d.text, d.metaJson, d.at, d.importance, d.vec
-      FROM docs d
-      WHERE d.vec IS NOT NULL AND (${scope.sql})
-    `).all(...scope.params)
-
-    const scored = []
-    for (const r of rows) {
-      const cos = dotVec(qF32, r.vec)
-      if (cos < minCos) continue
-      scored.push({ row: r, cos })
+    // Score vectors inside the allowed scope, retaining only a bounded set of ids.
+    // Document bodies and metadata are fetched once, only for the final shortlist.
+    const vectors=db.prepare('SELECT d.id, d.vec FROM docs d WHERE d.vec IS NOT NULL AND ('+scope.sql+')')
+    const top=[]
+    const rank=(a,b)=>b.cos-a.cos||a.id-b.id
+    for (const row of vectors.iterate(...scope.params)) {
+      const cos=dotVec(qF32,row.vec)
+      if (!Number.isFinite(cos) || cos<minCos) continue
+      if (top.length===fetchN && (cos<top.at(-1).cos || (cos===top.at(-1).cos && row.id>top.at(-1).id))) continue
+      top.push({id:row.id,cos})
+      top.sort(rank)
+      if (top.length>fetchN) top.pop()
     }
-    scored.sort((a, b) => b.cos - a.cos)
-    return scored.slice(0, fetchN)
+    if (!top.length) return []
+    const sql='SELECT d.id, d.docKey, d.kind, d.refId, d.chatId, d.aboutName, d.title, d.text, d.metaJson, d.at, d.importance FROM docs d WHERE ('+scope.sql+') AND d.id IN ('+top.map(()=>'?').join(',')+')'
+    const docs=new Map(db.prepare(sql).all(...scope.params,...top.map(x=>x.id)).map(row=>[row.id,row]))
+    return top.filter(x=>docs.has(x.id)).map(x=>({row:docs.get(x.id),cos:x.cos}))
   }
 
-  function search({ query, topicQ = '', queryVec = null, kinds = null, chatId = '', ownerMode = false, days = 0, limit = 6, minCos = 0.44, pureVecMinCos = 0.49 }) {
+  function search({ query, topicQ = '', queryVec = null, kinds = null, chatId = '', ownerMode = false, days = 0, from = 0, until = 0, now = Date.now(), limit = 6, minCos = 0.44, pureVecMinCos = 0.49 }) {
     const t0 = performance.now()
-    const since = days > 0 ? Date.now() - days * 86_400_000 : 0
-    const scope = scopeClause({ ownerMode, chatId, kinds, since })
+    const since = Math.max(Number(from)||0,days > 0 ? now - days * 86_400_000 : 0)
+    const scope = scopeClause({ ownerMode, chatId, kinds, since, until })
     if (scope.sql === '1=0') return { items: [], tookMs: 0, ftsHits: 0, vecHits: 0 }
 
     const qText = String(topicQ || query || '').trim()
@@ -410,7 +433,7 @@ export function openHybridStore(dbPath) {
     for (const entry of byId.values()) {
       const ftsScore = entry.ftsRank ? 1 / (60 + entry.ftsRank) : 0
       const vecScore = entry.vecRank ? 1.25 / (60 + entry.vecRank) : 0
-      const imp = Math.max(0, Math.min(1, Number(entry.row.importance) || 0.5))
+      const imp = Math.max(0, Math.min(1, Number(entry.row.importance ?? 0.5)))
       const rrf = ftsScore + vecScore + 0.0015 * imp
       let meta = {}
       try { meta = JSON.parse(entry.row.metaJson || '{}') } catch {}

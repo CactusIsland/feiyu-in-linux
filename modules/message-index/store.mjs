@@ -408,32 +408,35 @@ export function openStore(dbPath) {
     return { imported, skipped, scanned, failed, files: files.length, tookMs, forced: forceAll }
   }
 
-  function runQuery(match, tokens, since, chatIds, limit, mode) {
+  function runQuery(match, since, until, chatIds, limit) {
     const clauses = ['messages_fts MATCH ?']
     const params = [match]
     if (since > 0) {
       clauses.push('m.at >= ?')
       params.push(since)
     }
+    if (until > 0) {
+      clauses.push('m.at < ?')
+      params.push(until)
+    }
     if (Array.isArray(chatIds)) {
       clauses.push(`m.chatId IN (${chatIds.map(() => '?').join(',')})`)
       params.push(...chatIds)
     }
-    const orMatch = tokens.map((t) => `"${t.replace(/"/g, '""')}"${t.length >= 2 ? '*' : ''}`).join(' OR ')
     const sql = `
       SELECT m.id, m.chatId, m.role, m.at, m.text
       FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
       WHERE ${clauses.join(' AND ')}
-      ORDER BY bm25(messages_fts)
+       ORDER BY bm25(messages_fts), m.at DESC, m.id DESC
       LIMIT ?`
     const rows = db.prepare(sql).all(...params, limit)
-    return { rows, mode: mode || (orMatch === match ? 'AND' : 'OR') }
+    return rows
   }
 
   /**
    * 搜消息。chatIds 为 null 表示全库（主人私聊视角）。
    */
-  function search({ q, days, chatIds = null, limit = 5 }) {
+  function search({ q, days, chatIds = null, limit = 5, from = 0, until = 0, now = Date.now() }) {
     const t0 = performance.now()
     const words = segmentWords(q)
     const tokens = [...new Set(words.map((w) => w.toLowerCase()).filter(Boolean))].slice(0, 12)
@@ -442,19 +445,19 @@ export function openStore(dbPath) {
     if (Array.isArray(chatIds) && !chatIds.length) return empty
     const max = Math.max(1, Math.min(50, Number(limit) || 5))
     const fetchN = Math.min(80, Math.max(max * 3, max))
-    const since = days > 0 ? Date.now() - days * 86_400_000 : 0
+    const since = Math.max(Number(from)||0, days > 0 ? now - days * 86_400_000 : 0)
     const matchAnd = tokens.map((t) => `"${t.replace(/"/g, '""')}"${t.length >= 2 ? '*' : ''}`).join(' ')
     let rows = []
     let mode = 'AND'
     if (tokens.length > 1) {
-      rows = runQuery(matchAnd, tokens, since, chatIds, fetchN).rows
+      rows = runQuery(matchAnd, since, until, chatIds, fetchN)
       if (!rows.length) {
         mode = 'OR'
         const orMatch = tokens.map((t) => `"${t.replace(/"/g, '""')}"${t.length >= 2 ? '*' : ''}`).join(' OR ')
-        rows = runQuery(orMatch, tokens, since, chatIds, fetchN, 'OR').rows
+        rows = runQuery(orMatch, since, until, chatIds, fetchN)
       }
     } else {
-      rows = runQuery(matchAnd, tokens, since, chatIds, fetchN, 'AND').rows
+      rows = runQuery(matchAnd, since, until, chatIds, fetchN)
     }
     const needles = [String(q || '').trim(), ...words]
     // OR 兜底会召回「只沾一个词」的杂项，要求至少命中一半的词

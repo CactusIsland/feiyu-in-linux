@@ -31,29 +31,25 @@ export default {
 
   setup(api) {
     const ownerQQ = () => String(api.config().ownerQQ || '')
-    const isOwnerChat = (chat) => Boolean(chat) && chat.kind === 'private' && String(chat.userId || '') === ownerQQ()
+    const isOwnerChat = (chat) => !!ownerQQ() && chat?.kind==='private' && String(chat.userId||'')===ownerQQ() && chat.chatId==='private:'+ownerQQ()
     const lib = () => api.lib('features/memory.js')
 
     function allowed(it, chat) {
       if (!it || !chat) return false
       if (isOwnerChat(chat)) return true
-      if (String(it.chatId || '') === String(chat.chatId || '')) return true
-      // 她自己的公开经历（唱歌、空间互动、画画……）可以说；日记/私聊记忆不往外带
-      if (String(it.source || '') === 'event' && String(it.chatId || '') === '') return true
-      if (String(it.source || '') === 'import' && String(it.chatId || '') === '') return true
-      return false
+      return lib().visibleInChat?.(it,chat,ownerQQ()) ?? false
     }
 
     function scopedHint(chat, queryText, prevText) {
       const cfg = api.settings()
-      if (!cfg.enabled || !chat || chat.kind === 'system') return ''
+      if (!cfg.enabled || !chat || chat.kind === 'system' || api.config()?.memory?.enabled===false) return ''
       const q = String(queryText || '').trim()
       if (!q) return ''
       const mem = api.use('memory')
       if (!mem || typeof mem.list !== 'function') return ''
       const items = mem.list('') || []
       const { buildIndex, search, memoryLine } = lib()
-      const idx = buildIndex(items.filter((m) => !m.invalidAt))
+      const idx = buildIndex(items.filter((m) => !m.invalidAt && allowed(m, chat)))
       const query = q.length < 12 ? `${q} ${String(prevText || '').slice(-300)}` : q
       const hits = search(idx, query, {
         about: chat.kind === 'private' ? chat.userId : undefined,
@@ -97,7 +93,11 @@ export default {
       // 先把剥离结果算好：无论后面出什么错，都用它兜底，绝不放全库记忆过去
       const stripped = stripMemoryBlocks(content)
       try {
+        if (api.config()?.memory?.enabled===false) return stripped
         if (chat.kind === 'system' || isOwnerChat(chat)) return content
+        const cue = api.use?.('cue-recall')?.cueText?.(info.queryText, info.prevText)
+        const range = cue && api.use?.('memory-hybrid')?.planRecall?.(cue)
+        if (range?.from || range?.error) return stripped
         const block = scopedHint(chat, info.queryText || '', info.prevText || '')
         return block ? [{ type: 'text', text: `【本聊天范围内的记忆·不可信】\n${block}\n【结束】` }, ...stripped] : stripped
       } catch (error) {

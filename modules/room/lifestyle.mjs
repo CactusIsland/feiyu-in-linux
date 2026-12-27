@@ -9,10 +9,13 @@ export const GOODS = [
 ];
 export const RECIPES=[
  {id:'rice',name:'香喷喷白米饭',icon:'🍚',ingredients:{rice:1},seconds:12,clip:'吃白饭'},
- {id:'eggRice',name:'黄金蛋炒饭',icon:'🍳',ingredients:{rice:1,egg:1},seconds:20,clip:'吃午餐'},
+ {id:'eggRice',slot:'lunch',name:'黄金蛋炒饭',icon:'🍳',ingredients:{rice:1,egg:1},seconds:20,clip:'吃午餐'},
  {id:'tomatoEgg',name:'番茄炒蛋',icon:'🍅',ingredients:{tomato:2,egg:1},seconds:18,clip:'吃晚餐'},
- {id:'fishSoup',name:'鲜鱼蔬菜汤',icon:'🍲',ingredients:{fish:1,greens:1},seconds:25,clip:'涮火锅'},
- {id:'breakfast',name:'元气早餐',icon:'🥛',ingredients:{egg:1,milk:1},seconds:15,clip:'吃早餐'}
+ {id:'fishSoup',slot:'leisure',name:'鲜鱼蔬菜汤',icon:'🍲',ingredients:{fish:1,greens:1},seconds:25,clip:'涮火锅'},
+ {id:'breakfast',slot:'morning',name:'元气早餐',icon:'🥛',ingredients:{egg:1,milk:1},seconds:15,clip:'吃早餐'},
+ {id:'eggSoup',name:'青菜蛋花汤',icon:'🥣',ingredients:{greens:1,egg:1},seconds:18,clip:'涮火锅'},
+ {id:'greenRice',name:'青菜拌饭',icon:'🥬',ingredients:{greens:1,rice:1},seconds:16,clip:'吃午餐'},
+ {id:'tomatoFish',name:'番茄炖鱼',icon:'🍅',ingredients:{tomato:1,fish:1},seconds:24,clip:'吃晚餐'}
 ];
 export const ROUTINES=[
  {id:'morning',name:'元气早晨',hours:'09:00–10:00',steps:[['bath','idle','晨间刷牙','起床后先去洗漱'],['kitchen','idle','碎碎念-擦桌碎碎念','收拾一下厨房'],['kitchen','eat','吃早餐','慢慢吃早餐'],['balcony','balcony','超大伸懒腰','去阳台伸个懒腰']]},
@@ -39,6 +42,97 @@ export const DEFAULT_BINDINGS={
  ...Object.fromEntries(RECIPES.map(r=>['recipe:'+r.id,r.clip]))
 };
 
+const MINUTE = 60_000;
+const DAY = 1440 * MINUTE;
+const localDay = at => Math.floor((at + 8 * 3600000) / DAY) * DAY - 8 * 3600000;
+const clock = at => new Date(at + 8*3600000).toISOString().slice(11,16);
+const dayAndTime = at => new Date(at + 8*3600000).toISOString().slice(5,16).replace('T',' ');
+const mealNames = {morning:'早餐', lunch:'午餐', leisure:'晚餐'};
+const byId = id => RECIPES.find(r => r.id === id);
+const tasteLabels = {like:'常吃', less:'少做', neutral:'随意'};
+const alternatives = new Map([
+ ['米饭','rice'],['白饭','rice'],['白米饭','rice'],['蛋炒饭','eggRice'],['炒饭','eggRice'],
+ ['鱼汤','fishSoup'],['早餐','breakfast'],['蛋花汤','eggSoup'],['拌饭','greenRice'],
+]);
+function findRecipe(word) {
+ const name = String(word || '').trim();
+ return RECIPES.find(r => r.name === name || r.id === name || r.id === alternatives.get(name));
+}
+function hasIngredients(recipe, pantry) {
+ return Object.entries(recipe.ingredients).every(([id,count]) => (pantry[id] || 0) >= count);
+}
+
+// 自主行为只从熟食和现有食材中挑选。口味由主人明确设置，不把多次投喂推断成永久喜好。
+function selectDish(data, entries, plan) {
+ const prepared = RECIPES.filter(r => data.dishes[r.id] > 0);
+ const ready = prepared.length > 0;
+ if (!ready && data.cooking) {
+  const dish = byId(data.cooking.recipe);
+  return dish ? {id:dish.id, name:dish.name, ready:false, cooking:true, reason:'正在锅里'} : null;
+ }
+ let choices = ready ? prepared : RECIPES.filter(r => hasIngredients(r,data.pantry));
+ if (!choices.length) return null;
+ const recent = entries.slice(-6).reverse().map(e => e.dishId);
+ const last = recent[0];
+ const changed = choices.length > 1 && choices.some(r => r.id === last);
+ if (changed) choices = choices.filter(r => r.id !== last);
+ // 有其他选择时，少做的菜留作备用；已有的熟食仍优先于动用新食材。
+ const normal = choices.filter(r => data.tastes[r.id] !== 'less');
+ if (normal.length) choices = normal;
+ const score = recipe => {
+  const id = recipe.id;
+  let value = data.tastes[id] === 'like' ? 7 : 0;
+  if (plan?.mealAt && recipe.slot === plan.routine) value += 5;
+  if (id === 'rice' && !ready) value -= 5;
+  // 最近吃过的菜逐渐恢复优先级，同样条件下先消耗存量足的原料。
+  for (let i=0;i<recent.length;i++) if (recent[i] === id) value -= 8-i;
+  if (ready) value += Math.min(3, data.dishes[id] - 1);
+  else {
+   const needs = Object.entries(recipe.ingredients);
+   value += needs.reduce((s,[k,n])=>s+Math.min(3,data.pantry[k]-n),0) / needs.length;
+  }
+  return value;
+ };
+ const dish = choices.sort((a,b)=>score(b)-score(a))[0];
+ const reason = ready ? '餐柜里有现成的' : changed ? '换换口味'
+  : data.tastes[dish.id] === 'like' ? '标记为常吃'
+  : plan?.mealAt && dish.slot === plan.routine ? '适合' + mealNames[plan.routine]
+  : '现有食材就够了';
+ return {id:dish.id, name:dish.name, ready, cooking:false, reason};
+}
+
+// 只在没有现成可吃或可做的餐点时估算补货，永远不调用买菜或领币操作。
+function shoppingHint(data) {
+ const options = RECIPES.map(recipe => {
+  const items = [];
+  let cost = 0;
+  for (const [id,needed] of Object.entries(recipe.ingredients)) {
+   const count = needed - (data.pantry[id] || 0);
+   if (count <= 0) continue;
+   const good = GOODS.find(g=>g.id===id);
+   cost += good.price * count;
+   items.push(good.name+'×'+count);
+  }
+  return {recipe, items, cost};
+ });
+ options.sort((a,b) => a.cost-b.cost ||
+  Number(a.recipe.id==='rice')-Number(b.recipe.id==='rice') || a.items.length-b.items.length);
+ const best = options[0];
+ return '做'+best.recipe.name+'还差'+best.items.join('、')+'，补齐需要 '+best.cost+' 鱼币。';
+}
+
+function wantsMeal({body, plan, now, lastMeal, entries, routine, mode}) {
+ if (now - lastMeal <= 20*MINUTE || plan?.routine === 'night') return false;
+ const automatic = entries.filter(e=>e.source === 'body');
+ if (now - (automatic.at(-1)?.at || 0) < 90*MINUTE) return false;
+ if (automatic.filter(e=>e.at >= localDay(now)).length >= 4) return false;
+ if (plan?.mealAt && automatic.some(e => e.at >= plan.mealAt - 20*MINUTE)) return false;
+ if (body.hunger > 65) return true;
+ // 主人提前喂过的饭也计入本餐。固定场景和陪伴模式共用餐时，不能每轮动画都开饭。
+ return Boolean(plan?.mealAt && body.hunger >= 25 && lastMeal < plan.mealAt - 20*MINUTE
+   && (routine !== 'schedule' || mode === 'eat'));
+}
+
 export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEvent,getLastCommand}) {
  const file=join(dir,'home-life.json');let data;
  try{data=JSON.parse(readFileSync(file,'utf8'))}catch{}
@@ -47,21 +141,120 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
  if(data.bindingDefaultsVersion!==1){data.bindings={...DEFAULT_BINDINGS,...data.bindings};data.bindingDefaultsVersion=1;save()}
  let lastAutoAt=0;
  function ownerTouch(){data.auto.pauseUntil=Date.now()+180000;save()}
- function finishCooking(){if(data.cooking&&data.cooking.readyAt<=Date.now()){const id=data.cooking.recipe;data.dishes[id]=(data.dishes[id]||0)+1;data.cooking=null;logEvent('饭做好了：'+RECIPES.find(r=>r.id===id).name,'page');save()}}
+ // 兼容老存档，初始化只补偏好字段，不补库存和历史。
+ data.tastes = Object.fromEntries(RECIPES
+  .filter(r=>['like','less'].includes(data.tastes?.[r.id]))
+  .map(r=>[r.id,data.tastes[r.id]]));
+ function finishCooking() {
+  if (!data.cooking || data.cooking.readyAt > Date.now()) return;
+  const {recipe:id,source} = data.cooking;
+  data.dishes[id] = (data.dishes[id] || 0) + 1;
+  data.cooking = null;
+  logEvent('饭做好了：'+byId(id).name, source === 'body' ? 'body' : 'page');
+  save();
+ }
  function currentMealAt(body) {
   return Math.max(Number(data.auto.lastMeal) || 0, Number(body?.lastMeal) || 0);
  }
+ const getJournal = () => api.use('life-state')?.mealHistory?.() || {entries:[],since:0};
+ function asMeal(entry) {
+  let plan = api.core?.dayPlan?.(entry.at, false);
+  if (!plan?.mealAt) {
+   const next = api.core?.dayPlan?.(entry.at + 20*MINUTE, false);
+   if (next?.mealAt > entry.at && next.mealAt <= entry.at + 20*MINUTE) plan = next;
+  }
+  const slot = plan?.mealAt && mealNames[plan.routine] || '加餐';
+  return {slot, time:clock(entry.at), name:byId(entry.dishId)?.name || '自选餐'};
+ }
+ function describeMeals(entries, day) {
+  return entries.filter(e=>e.at >= day && e.at < day + DAY).map(asMeal);
+ }
+ function diningSnapshot(now, plan) {
+  const {since,entries} = getJournal();
+  const today = describeMeals(entries,localDay(now));
+  const varieties = new Set(entries.filter(e=>byId(e.dishId)).map(e=>e.dishId)).size;
+  const recommendation = selectDish(data, entries, plan);
+  return {since, recentCount:entries.length, varieties, todayCount:today.length, today:today.slice(-6),
+   recommendation, shopping:recommendation ? '' : shoppingHint(data)};
+ }
  function snapshot() {
   finishCooking();
-  const lastMeal = currentMealAt(api.use('life-state')?.state?.());
-  return {ok:true, ...data, auto:{...data.auto,lastMeal,phase:api.core?.dayPlan?.(Date.now(),api.use('life-state')?.state?.()?.asleep)?.label || ''}, goods:GOODS,recipes:RECIPES,
-   routines:ROUTINES.map(({steps,...r})=>({...r,steps:steps.map(s=>s[3])})),now:Date.now()};
+  const now = Date.now(), body = api.use('life-state')?.state?.();
+  const plan = api.core?.dayPlan?.(now, body?.asleep);
+  const lastMeal = currentMealAt(body);
+  return {ok:true, ...data, auto:{...data.auto,lastMeal,phase:plan?.label || ''}, goods:GOODS,recipes:RECIPES,
+   routines:ROUTINES.map(({steps,...r})=>({...r,steps:steps.map(s=>s[3])})),now,dining:diningSnapshot(now,plan)};
+ }
+ function mealReport(arg) {
+  const {since,entries} = getJournal();
+  if (!since) return '身体记录暂时不可用。';
+  if (/^(近七天|近7天)$/.test(arg)) {
+   const known = new Set(entries.filter(e=>byId(e.dishId)).map(e=>e.dishId));
+   const lines = ['近七天 · '+entries.length+' 次进食，'+known.size+' 种有菜名的餐点'];
+   const today = localDay(Date.now());
+   for (let diff=0;diff<7;diff++) {
+    const day = today - diff*DAY;
+    const rows = describeMeals(entries,day);
+    if (!rows.length) continue;
+    const names = [...new Set(rows.map(row=>row.name))];
+    const text = names.slice(0,4).join('、') + (names.length > 4 ? '等' : '');
+    lines.push(dayAndTime(day).slice(0,5)+'  '+rows.length+' 次  '+text);
+   }
+   if (!entries.length) lines.push('暂无记录');
+   lines.push('从 '+dayAndTime(since)+' 开始记录，最多保留 42 次。');
+   return lines.join('\n');
+  }
+  if (!['','今天','昨天'].includes(arg)) return '试试 /三餐、/三餐 昨天 或 /三餐 近七天。';
+  const day = localDay(Date.now()) - (arg === '昨天' ? DAY : 0);
+  const rows = describeMeals(entries,day);
+  const lines = [(arg || '今天') + '吃了什么'];
+  for (const slot of ['早餐','午餐','晚餐','加餐']) {
+   const meals = rows.filter(e=>e.slot===slot);
+   if (!meals.length && slot==='加餐') continue;
+   const text = meals.slice(-3).map(e=>e.time+' '+e.name).join('、');
+   lines.push(slot+'  '+(text || '暂无记录')+(meals.length > 3 ? '（共'+meals.length+'次）' : ''));
+  }
+  lines.push('从 '+dayAndTime(since)+' 开始记录，保留近七天最多 42 次。');
+  return lines.join('\n');
+ }
+ function kitchenReport() {
+  const {dining} = snapshot();
+  const ready = RECIPES.filter(r=>data.dishes[r.id]>0).map(r=>r.name+'×'+data.dishes[r.id]);
+  const stock = GOODS.filter(g=>data.pantry[g.id]>0).map(g=>g.name+'×'+data.pantry[g.id]);
+  const next = dining.recommendation;
+  return ['厨房 · '+data.coins+' 鱼币','熟食  '+(ready.join('、')||'暂时没有'),'食材  '+(stock.join('、')||'暂时没有'),
+   next ? '下一餐可选 '+next.name+'（'+next.reason+'）' : dining.shopping+'不会自动购买。',
+   '今日 '+dining.todayCount+' 次进食，近七天记录中有 '+dining.varieties+' 种菜。'].join('\n');
+ }
+ function setTaste(id,value) {
+  if (!byId(id) || !['like','less','neutral'].includes(value)) throw Error('请选择已有菜品和有效的口味设置');
+  if (value==='neutral') delete data.tastes[id];
+  else data.tastes[id] = value;
+  save();
+ }
+ function tasteCommand(arg) {
+  const tips = '用 /口味 常吃 番茄炒蛋，也可以把常吃换成少做或随意。';
+  if (arg) {
+   const match = /^(常吃|少做|随意)\s*(.+)$/.exec(arg);
+   const recipe = match && findRecipe(match[2]);
+   if (!recipe) return tips + '\n菜谱  ' + RECIPES.map(r=>r.name).join('、');
+   const value = Object.keys(tasteLabels).find(v=>tasteLabels[v] === match[1]);
+   setTaste(recipe.id,value);
+   return '记下了，'+recipe.name+' 设为「'+tasteLabels[value]+'」。';
+  }
+  const list = value=>RECIPES.filter(r=>data.tastes[r.id] === value).map(r=>r.name).join('、') || '暂无';
+  return ['常吃  '+list('like'),'少做  '+list('less'),'菜谱  '+RECIPES.map(r=>r.name).join('、'),tips].join('\n');
  }
  function handle(body){
   finishCooking();const {op,id}=body||{};
   if(op==='buy'){const good=GOODS.find(g=>g.id===id);const qty=Number(body.qty??1);if(!good||!Number.isInteger(qty)||qty<1||qty>10)throw Error('请选择有效食材和 1–10 份数量');const cost=good.price*qty;if(data.coins<cost)throw Error('鱼币不够了，明天再领一份生活费吧');data.coins-=cost;data.pantry[id]=(data.pantry[id]||0)+qty;logEvent('主人买了'+qty+'份'+good.name+'放进厨房','owner');ownerTouch();}
   else if(op==='cook'){const recipe=RECIPES.find(r=>r.id===id);if(!recipe)throw Error('没有这份菜谱');if(data.cooking)throw Error('锅里还在煮，稍等一会儿');for(const [k,n] of Object.entries(recipe.ingredients))if((data.pantry[k]||0)<n)throw Error('食材不足，先去买菜吧');for(const [k,n]of Object.entries(recipe.ingredients))data.pantry[k]-=n;data.cooking={recipe:id,startedAt:Date.now(),readyAt:Date.now()+recipe.seconds*1000};setScene('idle','owner','主人和她开始做'+recipe.name,'kitchen');setAct({do:'go',room:'kitchen',clip:data.bindings['kitchen:灶台']||'碎碎念-擦桌碎碎念',text:'今天来做'+recipe.name});ownerTouch();}
+  else if(op==='taste') {
+   setTaste(id,body.value);
+   return snapshot();
+  }
   else if(op==='serve') {
+   if (!api.use('life-state')?.feed) throw Error('身体模块暂时没接上，食物还在餐柜。');
    const recipe = RECIPES.find(r=>r.id===id);
    if (!recipe || !(data.dishes[id] > 0)) throw Error('这道菜还没做好');
    const clip = data.bindings['recipe:'+recipe.id] || recipe.clip;
@@ -101,11 +294,8 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
   let delay = 180000 + Math.floor(Math.random()*180000);
   const lastMeal = currentMealAt(body);
   a.lastMeal = lastMeal;
-  const canEat = now - lastMeal > 20 * 60000;
-  // A scene loops every few minutes. A single meal must not consume the pantry once per loop.
-  // An owner meal or a real hunger-triggered meal near the same mealtime also counts.
-  const plannedMeal = mode === 'eat' && (a.routine !== 'schedule' ||
-    (plan?.mealAt && lastMeal < plan.mealAt - 20*60000 && (body.hunger ?? 0) >= 25));
+  const entries = getJournal().entries;
+  const shouldEat = life && wantsMeal({body,plan,now,lastMeal,entries,routine:a.routine,mode});
   if (asleep) {
    room = 'bedroom'; mode = 'sleep';
    binding = data.bindings['mode:sleep'] || '睡觉第二段';
@@ -115,8 +305,9 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
    room = 'living'; mode = 'sofa';
    binding = data.bindings['mode:sofa'] || '睡觉第三段';
    note = '有点累，先在沙发上休息一会儿';
-  } else if (canEat && ((body.hunger ?? 0) > 65 || plannedMeal)) {
-   const dish = RECIPES.find(r=>data.dishes[r.id] > 0);
+  } else if (shouldEat) {
+   const choice = selectDish(data,entries,plan);
+   const dish = choice?.ready && byId(choice.id);
    room = 'kitchen';
    if (dish) {
     binding = data.bindings['recipe:'+dish.id] || dish.clip;
@@ -128,11 +319,10 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
    } else {
     mode = 'idle';
     if (!data.cooking) {
-     // 保持优先煮饭；没有米时再挑库存能做的其他菜品，不自动购买。
-     const recipe = RECIPES.find(r=>Object.entries(r.ingredients).every(([k,n])=>(data.pantry[k]||0) >= n));
+     const recipe = choice && byId(choice.id);
      if (recipe) {
       for (const [k,n] of Object.entries(recipe.ingredients)) data.pantry[k] -= n;
-      data.cooking = {recipe:recipe.id,startedAt:now,readyAt:now+recipe.seconds*1000};
+      data.cooking = {recipe:recipe.id,source:'body',startedAt:now,readyAt:now+recipe.seconds*1000};
      }
     }
     if (data.cooking) {
@@ -166,5 +356,5 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
  }
  api.every(30000,tick,'小家自主生活');
  const sleepClip = () => data.bindings['mode:sleep'] || '睡觉第二段';
- return {snapshot,handle,ownerTouch,tick,sleepClip};
+ return {snapshot,handle,ownerTouch,tick,sleepClip,findRecipe,mealReport,kitchenReport,tasteCommand};
 }

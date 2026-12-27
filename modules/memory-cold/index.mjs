@@ -186,6 +186,9 @@ export default {
         tags: (m.tags || []).slice(0, 6),
         importance: Number(m.importance) || 0.5,
         source: String(m.source || ''),
+        protected: m.protected === true,
+        scope: String(m.scope || ''),
+        eventAt: Number(m.eventAt) || 0,
         chatId: String(m.chatId || ''),
         at: Number(m.at) || 0,
         lastHit: Number(m.lastHit) || 0,
@@ -233,6 +236,7 @@ export default {
       if (!store || typeof store.list !== 'function') return { ok: false, message: '记忆模块没在跑' }
       const items = store.list('') || []
       const live = items.filter((m) => !m.invalidAt)
+      const inactive = new Set([...items.filter(m=>m.invalidAt).map(m=>String(m.id)), ...(store.retiredIds?.()||[])])
       const byId = new Map(live.map((m) => [String(m.id), m]))
       const now = Date.now()
       let removed = 0
@@ -249,7 +253,7 @@ export default {
       for (const [id, snap] of Object.entries(state.items)) {
         if (byId.has(id)) continue
         const src = String(snap?.source || '')
-        if (allowRemovedSweep && !protectedByMap(id) && src !== 'panel' && src !== 'import') {
+        if (allowRemovedSweep && !inactive.has(id) && !snap?.protected && !protectedByMap(id) && src !== 'panel' && src !== 'import') {
           if (!state.archived[id] && archiveMemory(snap, 'removed')) removed++
         }
         delete state.items[id]
@@ -264,7 +268,7 @@ export default {
       const maxMoves = Math.max(1, Number(cfg.maxMovesPerRun) || 5)
       const mapReady = Boolean(api.use('memory-map'))
       const candidates = !mapReady ? [] : live
-        .filter((m) => !protectedByMap(m.id))
+        .filter((m) => !m.protected && !protectedByMap(m.id))
         .filter((m) => srcOk.has(sourceKey(m.source)))
         .filter((m) => {
           const isEvent = m.type === 'event' || m.source === 'event'
@@ -276,7 +280,7 @@ export default {
         .slice(0, maxMoves)
       for (const m of candidates) {
         if (archiveMemory(m, 'cold')) {
-          try { store.remove(m.id) } catch (error) { api.log.warn('移入冷库时删热记忆失败：' + error.message) }
+          try { store.remove(m.id,{retainCold:true}) } catch (error) { api.log.warn('移入冷库时删热记忆失败：' + error.message) }
           moved++
         }
       }
@@ -320,11 +324,16 @@ export default {
       const topicLower = cues.topic.toLowerCase()
       const qVec = charVector(cues.topic || q)
       const hits = []
+      // A hot copy is authoritative even when it is a tombstone. Keep the archive for recovery.
+      const hotIds = new Set((memory()?.list?.('')||[]).map(x=>String(x.id)))
+      for (const id of memory()?.retiredIds?.() || []) hotIds.add(String(id))
       for (const row of readCold()) {
         const item = row.item || {}
+        if (item.invalidAt || hotIds.has(String(row.id||item.id))) continue
+        if (typeof o.allow === 'function' && !o.allow(item)) continue
         const text = String(item.text || '')
         if (!text) continue
-        const at = Number(item.at || row.at) || 0
+        const at = Number(item.eventAt || item.at || row.at) || 0
         const d = new Date(at)
         const lower = text.toLowerCase()
         let score = 0

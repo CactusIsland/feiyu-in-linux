@@ -17,7 +17,7 @@ import {
   markPurposeDelivered, markPurposeSkip, applyPurposeOutcome,
   collectMaterials, analyzePersona, deriveDrives, formGoalHypotheses,
   minePurposeSeeds, selectPurpose, buildPurposePrompt, parsePurposeMemo,
-  summarizePurposeState,
+  summarizePurposeState, createTopicIndex,
 } from './engine.js'
 
 const MINUTE = 60_000
@@ -102,6 +102,31 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
   const lastPrivateAt = (cfg) => Math.max(hub?.lastOwnerChatAt || 0, hub?.lastBotToOwner?.at || 0)
   const stateFile = () => dataDir('purpose', 'purpose-state.json')
   const nudgeFile = () => dataDir('purpose', 'nudge.json')
+
+  // 两个主动模块共享已送达记录。保持单写者，不在两个定时器间改写对方的文件。
+  function topicWindow(now = Date.now(), state = null) {
+    const current = state || readJson(stateFile(), {}) || {}
+    const town = readJson(dataDir('modules-data', 'town-notify', 'state.json'), {}) || {}
+    const nudges = readJson(nudgeFile(), {}) || {}
+    const start = Math.floor((now + 8 * 3600_000) / 86400_000) * 86400_000 - 8 * 3600_000
+    const texts = []
+    let lastAckAt = 0
+    const add = row => {
+      const at = Number(row?.at)
+      if (!Number.isFinite(at) || at <= 0 || at > now) return
+      lastAckAt = Math.max(lastAckAt, at)
+      if (at >= start && row.text) texts.push(row.text)
+    }
+    for (const row of Array.isArray(current.history) ? current.history : []) {
+      if (row?.outcome === 'sent' || row?.outcome === 'partial') add(row)
+    }
+    for (const row of Array.isArray(town.recent) ? town.recent : []) add(row)
+    for (const row of Array.isArray(nudges.delivered) ? nudges.delivered : []) add(row)
+    add({ at: current.lastSentAt })
+    add({ at: town.lastSentAt })
+    add({ at: town.lastPartialAt })
+    return { ...createTopicIndex(texts), lastAckAt }
+  }
 
   // ---------- 状态 ----------
   function loadState(config, now = Date.now()) {
@@ -312,7 +337,9 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
       return { outcome: 'skipped-materials' }
     }
 
+    const topics = topicWindow(now, state)
     const picked = selectPurpose({
+      skipTopic: topics.seen,
       seeds: ctx.seeds, goals: ctx.goals, pending: state.pending, history: state.history,
       config, drives: ctx.drives, now, lastMasterAt: ctx.lastMasterAt,
     })
@@ -347,6 +374,8 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
     } else if (!runningLease?.allowed() || !purposeConfig(getConfig()).enabled ||
                (!force && inQuietWindow(Date.now(), purposeConfig(getConfig()).quietStart, purposeConfig(getConfig()).quietEnd))) {
       outcome = 'quiet'
+    } else if (topics.seen(text)) {
+      outcome = 'duplicate'
     } else {
       const where = await deliverByCarrier(text, picked.purpose.text)
       if (where === 'pet' || where === 'already-qq') {
@@ -418,7 +447,9 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
     if (flag.nudgedFor === lb.at || flag.nudgedOwnerAt === ownerAt) return false
     if (!/([？?]|吗|呢|嘛|没)[！!。.~～\s]*$/.test(String(lb.text || '').trim())) return false
     if (!(quietMs > 35 * MINUTE && quietMs < 90 * MINUTE)) return false
-    writeJson(nudgeFile(), { nudgedFor: lb.at, nudgedOwnerAt: ownerAt }) // 引擎状态文件会被 normalize 洗字段，追问标记单独存
+    const delivered = Array.isArray(flag.delivered) ? flag.delivered.filter(x => x?.at > now - 86400_000).slice(-12) : []
+    const nextFlag = { nudgedFor: lb.at, nudgedOwnerAt: ownerAt, delivered }
+    writeJson(nudgeFile(), nextFlag) // 引擎状态文件会被 normalize 洗字段，追问标记单独存
     if (Math.random() >= 0.3) return true
     const idle = Math.round(quietMs / MINUTE)
     const owner = cfg.ownerName || '主人'
@@ -426,8 +457,13 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
     try {
       const raw = await hub.runSystemTurn('purpose-nudge', 'QQ · 主动搭话（追问）', prompt, { timeoutMs: 120000, noTools: true })
       const text = cleanReply(raw)
-      if (text && runningLease?.allowed() && !inQuietWindow(Date.now(), config.quietStart, config.quietEnd)) {
-        await hub.deliver(chatIdOf(cfg), text, { own: true, userText: MOOD_PREFIX, proactive: runningLease })
+      if (text && runningLease?.allowed() && !inQuietWindow(Date.now(), config.quietStart, config.quietEnd)
+          && !topicWindow(Date.now(), state).seen(text)) {
+        const r = await hub.deliver(chatIdOf(cfg), text, { own: true, userText: MOOD_PREFIX, proactive: runningLease })
+        if (r?.sent > 0 && r.deliveredText) {
+          delivered.push({ at: Date.now(), text: r.deliveredText.slice(0, 200) })
+          writeJson(nudgeFile(), nextFlag)
+        }
       }
     } catch (error) {
       log.warn?.('目的：追问出错：', error?.message)
@@ -468,11 +504,14 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
     if (isMuted?.(chatId)) return
     const now = Date.now()
     const state = loadState(config, now)
+    // 重启会清空 hub 的短时冷却，仍需尊重持久化的最近主动发送时间。
+    const { lastAckAt } = topicWindow(now, state)
+    if (now - lastAckAt < 15 * MINUTE) return
     if (await maybeNudge(cfg, config, state, now)) return
     const env = {
       enabled: true, modeOk: true, dshReady: true, paused: false, ownerAllowed: true,
       busy: false, friendOk: true, budgetBlocked: false, // Aurabot 无 token 预算/好友探测服务，恒可用（留 env 位）
-      ownerIdleMs: now - lastPrivateAt(cfg),
+      ownerIdleMs: now - Math.max(lastPrivateAt(cfg), lastAckAt),
     }
     const verdict = evaluatePurposeTick({ now, config, state, env })
     if (verdict.action !== 'run') {
@@ -522,6 +561,7 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
     const ctx = prepare(cfg, config, state, now)
     const lastMasterAt = ctx.lastMasterAt
     const picked = selectPurpose({
+      skipTopic: topicWindow(now, state).seen,
       seeds: ctx.seeds, goals: ctx.goals, pending: state.pending, history: state.history,
       config, drives: ctx.drives, now, lastMasterAt,
     })
@@ -555,7 +595,7 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
     return `（你最近心里比较想要：${top.map((t) => t.label).join('、')}。它会自然影响你想聊什么，不用说出来。）`
   }
 
-  return { tick, fire, state, status, preview, run: fire, drivesRule }
+  return { tick, fire, state, status, preview, run: fire, drivesRule, topicWindow }
 }
 
 
@@ -564,6 +604,7 @@ export function purposeResult(r) {
   const messages = {
     sent: r?.via === 'pet' ? '桌宠气泡已推送' : 'QQ 网关已接收',
     partial: '只发出部分内容，请检查发送日志',
+    duplicate: '同一话题今天说过了，未重复发送',
     silent: '她这次决定不说话', muted: '主人开启了禁言', disabled: '目的引擎未开启',
     quiet: '正在睡眠或免打扰时段，未发送', busy: '正在处理其他主动消息，请稍后再试',
     'dry-run': '试运行模式，未发送', 'no-owner': '还未设置主人账号',

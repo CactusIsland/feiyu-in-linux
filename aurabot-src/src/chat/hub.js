@@ -254,7 +254,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   function logChat(chatId, who, text, uid = '') {
     try {
       const d = new Date()
-      const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      const day = new Date(d.getTime()+8*3600000).toISOString().slice(0,10)
       const dir = dataDir('chatlog')
       mkdirSync(dir, { recursive: true })
       appendFileSync(join(dir, `${day}.jsonl`), JSON.stringify({ t: Date.now(), chatId, who, ...(uid ? { uid: String(uid) } : {}), text: redact(String(text).slice(0, 500)) }) + '\n', 'utf8')
@@ -271,15 +271,16 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   }
 
   function deleteChatLog(day) {
-    try { unlinkSync(join(dataDir('chatlog'), `${day}.jsonl`)) } catch (error) {}
+    try { unlinkSync(join(dataDir('chatlog'), `${day}.jsonl`)); return true } catch (error) { return false }
   }
 
-  function chatLogOf(day) {
+  function chatLogOf(day, { strict = false } = {}) {
     try {
       const f = join(dataDir('chatlog'), `${day}.jsonl`)
       if (!existsSync(f)) return []
       return readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
     } catch (error) {
+      if (strict) throw new Error('聊天流水读取失败')
       return []
     }
   }

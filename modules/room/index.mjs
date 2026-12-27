@@ -87,7 +87,7 @@ function ago(ts) {
 export default {
   id: 'room',
   name: '她的家',
-  version: '3.1.0',
+  version: '3.2.0',
   api: 1,
   description: '她的一套 100㎡ 小房子（玄关/卧室/书房/客厅/厨房/卫生间/阳台）：点家具她就过去，房间里的事都会记下来，聊天时她知道，也能自己操控她',
 
@@ -173,9 +173,13 @@ export default {
     function feedRice(src, food, clip) {
       const what = String(food || '白米饭').trim().slice(0, 24) || '白米饭'
       const source = ['owner', 'ai', 'body'].includes(src) ? src : 'owner'
-      const animation = clip || (what.includes('白米饭') ? '吃白饭' : '吃午餐')
+      const recipe = homeLife.findRecipe(what)
+      const animation = clip || recipe?.clip || '吃午餐'
       const life = api.use('life-state')
-      const reply = life?.feed?.(undefined, { src: source, food: what, clip: animation, replyGif: false })
+      if (!life?.feed) return '身体模块暂时没接上，等会儿再喂吧。'
+      const reply = life.feed(undefined, {
+        src: source, food: what, recipeId: recipe?.id || 'other', clip: animation, replyGif: false,
+      })
       lastFeedAt = Date.now()
       lastMealSeen = Number(life?.state?.()?.lastMeal) || lastFeedAt
       const note = source === 'body' ? '自主生活：自己吃了一份' + what
@@ -555,6 +559,22 @@ export default {
     }))
 
     /* ---------------- 命令 ---------------- */
+    // 核心只把主人命令转发到这里。三餐和口味仅在主人私聊中展示及修改。
+    function kitchenCommand(name, desc, run) {
+      api.command({
+        name,
+        desc: '主人私聊 · ' + desc,
+        run: async (arg, msg) => {
+          const owner = String(api.config().ownerQQ || '')
+          if (!owner || msg?.kind !== 'private' || String(msg.userId) !== owner) return '厨房和三餐请在主人私聊里查看。'
+          return run(String(arg || '').trim())
+        },
+      })
+    }
+    kitchenCommand('三餐', '/三餐 只看今天，可加“昨天”或“近七天”', homeLife.mealReport)
+    kitchenCommand('厨房', '/厨房，查看餐柜、食材及下一餐建议', homeLife.kitchenReport)
+    kitchenCommand('口味', '/口味 常吃、少做或随意，后接菜名', homeLife.tasteCommand)
+
     api.command({
       name: '房间',
       desc: '/房间 —— 看她在家里的哪儿、在干什么、最近发生了什么',

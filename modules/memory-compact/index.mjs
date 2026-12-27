@@ -92,8 +92,18 @@ export default {
     }
     }
     // 压掉/忘掉之前先冷存一份；就算后面反悔，也能从冷记忆库翻回来
-    const coldArchive = (m, reason) => {
-      try { api.use('memory-cold')?.archiveMemory?.(m, reason) } catch (error) {}
+    const protectedRow = m => m.protected===true || m.source==='panel' || m.source==='import' || mapProtected(m.id)
+    const preserve = (m, kind, details={}) => {
+      // Never remove a hot row until a reconstructible record has been written.
+      try {
+        appendFileSync(dataFile('removed.jsonl'), JSON.stringify({kind,at:Date.now(),id:m.id,text:m.text,
+          source:m.source,about:m.about||'',item:m,...details})+'\n',{mode:0o640})
+      } catch {
+        api.log.warn('恢复记录未能写入，保留热记忆')
+        return false
+      }
+      try { api.use('memory-cold')?.archiveMemory?.(m, kind) } catch {api.log.warn('冷库未能同步，恢复记录已保存')}
+      return true
     }
     const liveItems = () => {
       const m = memory()
@@ -124,7 +134,7 @@ export default {
 
     /** 把一组记忆合并成一条。返回 true = 真压掉了一组。 */
     async function mergeGroup(rows, cfg) {
-      rows = rows.filter((m) => !mapProtected(m.id))
+      rows = rows.filter((m) => !protectedRow(m))
       if (rows.length < 2 || groupsRemaining <= 0) return false
       groupsRemaining -= 1
       const total = rows.reduce((n, m) => n + String(m.text || '').length, 0)
@@ -157,10 +167,10 @@ export default {
         return false
       }
 
-      try {
-        for (const m of rows) appendFileSync(dataFile('removed.jsonl'), JSON.stringify({ kind: 'merge', at: Date.now(), id: m.id, text: m.text, about: m.about || '', source: m.source, gen: genOf(m) }) + '\n')
-      } catch (error) {}
-
+      const current = new Map((liveItems()||[]).map(m=>[m.id,m]))
+      if (rows.some(m=>!current.has(m.id) || protectedRow(current.get(m.id)) ||
+           current.get(m.id).text!==m.text || current.get(m.id).chatId!==m.chatId)) return false
+      if (!rows.every(m=>preserve(m,'merge'))) return false
       const gen = Math.max(...rows.map(genOf))
       const importance = Math.max(...rows.map((m) => Number(m.importance) || 0.5))
       const added = memory().add({
@@ -169,6 +179,9 @@ export default {
         aboutName: rows[0].aboutName || '',
         importance,
         source: 'auto',
+        chatId: String(rows[0].chatId || ''),
+        scope: String(rows[0].scope || ''),
+        eventAt: Math.max(...rows.map(x=>Number(x.eventAt || x.at)||0)),
         tags: ['压缩', `gen:${gen + 1}`],
       })
       const newId = added && (added.id || added.updated)
@@ -179,8 +192,7 @@ export default {
       let removed = 0
       for (const m of rows) {
         if (newId && m.id === newId) continue
-        coldArchive(m, 'merge')
-        memory().remove(m.id)
+        memory().remove(m.id, {retainCold:true})
         removed++
       }
       api.log.info(`压掉一组（${rows.length} 条 → 1 条，${total} → ${merged.length} 字，第 ${gen + 1} 代）`)
@@ -201,10 +213,10 @@ export default {
         items = liveItems()
         if (!items || items.length <= target) break
         const sourceKey = (src) => (String(src || '').startsWith('digest:') ? 'digest' : String(src || ''))
-        const list = items.slice().filter((m) => !mapProtected(m.id)).sort((a, b) => (Number(a.importance) || 0.5) - (Number(b.importance) || 0.5) || (a.at || 0) - (b.at || 0))
+        const list = items.slice().filter((m) => !protectedRow(m)).sort((a, b) => (Number(a.importance) || 0.5) - (Number(b.importance) || 0.5) || (a.at || 0) - (b.at || 0))
         const buckets = new Map()
         for (const m of list) {
-          const bk = sourceKey(m.source) + '|' + String(m.chatId || '') + '|' + (m.about || m.aboutName || '')
+          const bk = sourceKey(m.source) + '|' + String(m.chatId || '') + '|' + String(m.scope || '') + '|' + (m.about || m.aboutName || '')
           if (!buckets.has(bk)) buckets.set(bk, [])
           buckets.get(bk).push(m)
         }
@@ -236,10 +248,10 @@ export default {
         if (!srcOk.has(sourceKey(m.source))) continue
         const gen = genOf(m)
         if (maxGen > 0 && gen >= maxGen) continue
-        if (mapProtected(m.id)) continue
+        if (protectedRow(m)) continue
         if (now - Number(m.at || 0) < minAge) continue
         if (String(m.text || '').length < minChars) continue
-        const key = sourceKey(m.source) + '|' + String(m.chatId || '') + '|' + (m.about || m.aboutName || '') + '|' + gen
+        const key = sourceKey(m.source) + '|' + String(m.chatId || '') + '|' + String(m.scope || '') + '|' + (m.about || m.aboutName || '') + '|' + gen
         if (!groups.has(key)) groups.set(key, [])
         groups.get(key).push(m)
       }
@@ -275,7 +287,7 @@ export default {
       let forgot = 0
       for (const m of items) {
         if (protect.has(String(m.source || ''))) continue
-        if (mapProtected(m.id)) continue
+        if (protectedRow(m)) continue
         if (now - (Number(m.at) || 0) < grace) continue
         const r = retention(m, now)
         if (r < forgetBelow) {
@@ -285,8 +297,7 @@ export default {
             forgot++
             continue
           }
-          try { appendFileSync(dataFile('removed.jsonl'), JSON.stringify({ kind: 'forget', at: now, id: m.id, text: m.text, source: m.source, r: Number(r.toFixed(3)) }) + '\n') } catch (error) {}
-          coldArchive(m, 'forget')
+          if (!preserve(m,'forget',{r:Number(r.toFixed(3))})) continue
           mem.remove(m.id)
           forgot++
           api.log.info(`忘掉一条（记得多牢 ${r.toFixed(3)}）：${String(m.text).slice(0, 30)}…`)

@@ -13,6 +13,10 @@
 import { randomUUID } from 'node:crypto'
 import { dataDir, readJson, writeJson } from '../core/store.js'
 import { askModel } from '../core/llm.js'
+import { collectDays } from './memory-journal.js'
+import { existsSync, mkdirSync, appendFileSync } from 'node:fs'
+import { ownerView, visibility, visibleInChat, stableMemory, canRevise, qualifiers, pinnedIds } from './memory-policy.js'
+export { ownerView, visibility, visibleInChat, stableMemory }
 
 // ---------------- 纯函数：切词与打分 ----------------
 
@@ -119,7 +123,7 @@ export function whenText(at, now = Date.now()) {
 
 /** 想起来的一条记忆怎么写给她：[什么时候] [关于谁] 内容。 */
 export function memoryLine(it, now = Date.now()) {
-  return `[${whenText(it.at, now)}] ` + (it.aboutName ? `[${it.aboutName}] ` : '') + it.text
+  return `[${whenText(it.eventAt || it.at, now)}] ` + (it.aboutName ? `[${it.aboutName}] ` : '') + it.text
 }
 
 /** 清理不可见双向控制符与多余空白。 */
@@ -162,6 +166,7 @@ export function computeRetention(m, now = Date.now(), { halfLifeDays = 20, typeA
  * 她自己记的、你加的、经历和日记不自动忘。
  */
 export function shouldForget(m, now = Date.now()) {
+  if (stableMemory(m)) return false
   // 过时的留半年（面板里能看到、能恢复），之后清掉
   if (m.invalidAt) return now - m.invalidAt > 180 * 86400_000
   if (m.source !== 'auto') return false
@@ -200,7 +205,13 @@ export function parseReflection(out) {
 
 export function createMemoryStore({ dsh, getConfig, hub, log }) {
   const file = () => dataDir('memories.json')
-  const load = () => readJson(file(), () => ({ items: [] }))
+  const load = () => {
+    const path = file()
+    if (!existsSync(path)) return { items: [] }
+    const raw=readJson(path,null)
+    if (!raw || !Array.isArray(raw.items)) throw new Error('记忆库内容不完整，停止写入并保留原文件')
+    return raw
+  }
   const save = (s) => {
     writeJson(file(), s)
     cache = null
@@ -213,14 +224,21 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     return cache.idx
   }
 
-  function add({ text, about = '', aboutName = '', tags = [], importance = 0.5, source = 'tool', chatId = '' }) {
+  function add({ text, about = '', aboutName = '', tags = [], importance = 0.5, source = 'tool', chatId = '', eventAt = 0, excludeId = '', scope = '' }) {
     const t = sanitizeMemoryText(text).slice(0, 200)
     if (!t) return { ok: false, message: '内容是空的' }
     if (isJunkMemory(t, source)) return { ok: false, message: '过滤无效或瞬时记忆' }
     const s = load()
     // 去重：很像的就更新旧的（时间、重要程度取新），不重复存
-    const dup = s.items.find((m) => !m.invalidAt && similarity(m.text, t) >= 0.6 && (!about || !m.about || m.about === String(about)))
+    const pinned=pinnedIds(getConfig())
+    const dup = s.items.find((m) => !m.invalidAt && m.id !== excludeId && !pinned.has(m.id) &&
+      String(m.scope||'')===String(scope||'') &&
+      String(m.chatId||'')===String(chatId||'') && String(m.about||'')===String(about||'') &&
+      m.source===source && ((m.text===t) || (!stableMemory(m) && similarity(m.text,t)>=0.85 && qualifiers(m.text)===qualifiers(t))))
     if (dup) {
+      if (stableMemory(dup)) return {ok:true,updated:dup.id,unchanged:true,message:'已保留原记录'}
+      if (eventAt>0 && eventAt<(dup.eventAt||dup.at||0)) return {ok:true,updated:dup.id,unchanged:true,message:'已有更新记录'}
+      if (eventAt>0) dup.eventAt=eventAt
       dup.text = t.length >= dup.text.length ? t : dup.text
       dup.at = Date.now()
       dup.importance = Math.max(Number(dup.importance) || 0, Number(importance) || 0)
@@ -229,8 +247,10 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       return { ok: true, message: '✓', updated: dup.id }
     }
     const item = { id: randomUUID().slice(0, 8), text: t, about: String(about || ''), aboutName: String(aboutName || ''), tags: (tags || []).slice(0, 5), importance: Math.max(0, Math.min(1, Number(importance) || 0.5)), source, chatId, at: Date.now(), hits: 0 }
+    if (scope) item.scope=String(scope)
+    if (eventAt > 0 && eventAt <= item.at) item.eventAt = eventAt
+    if (s.items.length>=3000) return {ok:false,reason:'capacity',message:'热记忆已满，请先确认压缩或归档进度。'}
     s.items.push(item)
-    if (s.items.length > 3000) s.items = s.items.sort((a, b) => (b.importance - a.importance) || (b.at - a.at)).slice(0, 3000)
     save(s)
     return { ok: true, message: '✓', id: item.id }
   }
@@ -289,13 +309,14 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
   }
 
   /** 补充或改正一条旧记忆：换成新说法，旧说法留进 history。 */
-  function revise(id, text, importance) {
+  function revise(id, text, importance, eventAt=0) {
     const s = load()
     const m = s.items.find((x) => x.id === id)
     const t = String(text || '').trim().slice(0, 200)
-    if (!m || !t) return false
+    if (!m || !t || isJunkMemory(t,'auto') || pinnedIds(getConfig()).has(id)) return false
     m.history = [...(m.history || []), { text: m.text, at: m.at }].slice(-3)
     m.text = t
+    if (eventAt>0) m.eventAt=eventAt
     m.at = Date.now()
     m.importance = Math.max(Number(m.importance) || 0, Number(importance) || 0)
     s.rev = (s.rev || 0) + 1
@@ -326,8 +347,9 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     return { ok: true }
   }
 
-  function remove(id) {
+  function remove(id,{retainCold=false}={}) {
     const s = load()
+    if (!retainCold && s.items.some(m=>m.id===id)) s.retiredIds=[...new Set([...(s.retiredIds||[]),id])]
     s.items = s.items.filter((m) => m.id !== id)
     s.rev = (s.rev || 0) + 1
     save(s)
@@ -491,7 +513,8 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       temperature: 0.3,
     })
     const text = String(out || '').trim().replace(/^[「"]|[」"]$/g, '')
-    if (!text) throw new Error('模型没写出东西，等会儿再试')
+    if (!text || /^(?:\[\]|\{\}|null|无|无法判断)$/.test(text)) throw new Error('模型没写出东西，等会儿再试')
+    if ((profileOf(qq)?.text || '') !== old) return false
     setProfile(qq, text, name)
     return true
   }
@@ -502,7 +525,9 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     if (!cfg.enabled) return ''
     const parts = []
     // 对这个人（群里是正在说话的几个人）的印象，不用等关键词碰上
-    const people = chat.kind === 'group' ? (hub?.speakersOf?.(sessionId) || []).slice(0, 3) : chat.userId ? [chat.userId] : []
+    // Profiles are assembled from several conversations. Only the owner DM can use a global profile.
+    const owner = ownerView(chat,getConfig().ownerQQ)
+    const people = !owner ? [] : chat.kind === 'group' ? (hub?.speakersOf?.(sessionId) || []).slice(0, 3) : chat.userId ? [chat.userId] : []
     const profs = people.map((qq) => profileOf(qq)).filter(Boolean)
     if (profs.length) parts.push('（你对' + (chat.kind === 'group' ? '正在说话的人' : '对方') + '的印象：' + profs.map((p) => (chat.kind === 'group' && p.name ? p.name + '——' : '') + p.text).join('；') + '）')
     const ins = insightsOf(personKey(chat))
@@ -515,7 +540,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       }
     }
     // 最近做过的事：不用等别人提，她自己记得（比如刚给你唱过歌）
-    const recent = recentEvents()
+    const recent = owner ? recentEvents().filter(x=>!x.invalidAt) : []
     if (recent.length) parts.push('（你最近做过的事：' + recent.map((m) => `${agoText(m.at)}${m.text}`).join('；') + '。聊到了可以自然提起。）')
     // 注意：随每条消息变化的「相关记忆」不放在这里（#79）——运行时上下文快照每轮都会追加到历史，
     // 内容一变就多一份快照；放在用户消息里（recallHint）只占当轮，不会越滚越大。
@@ -594,7 +619,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     if (!memCfg.enabled) return ''
     const q = String(queryText || '').trim()
     if (!q) return ''
-    const isOwner = Boolean(chat) && chat.kind === 'private' && String(chat.userId || '') === String(cfg.ownerQQ || '')
+    const isOwner = ownerView(chat, cfg.ownerQQ)
     const scopeActive = cfg.ext?.['memory-scope']?.enabled !== false
     // 群聊与非主人私聊交给 memory-scope 做作用域检索与 markHits，避免先跑全库检索并虚刷 hitDays
     if (!isOwner && scopeActive) return ''
@@ -607,7 +632,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     const ctxText = q.length < 12 ? String(prevText || '').slice(-300) : ''
     const candidates = searchOnly(q, { about, where: (chat && chat.chatId) || '', context: ctxText, limit: max * 3 })
     const hits = candidates
-      .filter((h) => !shown.has(h.it.id))
+      .filter((h) => !shown.has(h.it.id) && visibleInChat(h.it,chat,cfg.ownerQQ))
       .filter((h) => !isCooling(chat?.chatId || '', h.it, q))
       .slice(0, max)
     if (!hits.length) return backdrop
@@ -659,11 +684,11 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
   // 各个 DSH 会话自己的对话上下文不动；这里只处理插件记下的聊天流水。
 
   /** 从一段聊天里提炼长期记忆，并回顾相处经验。lines：[{who, text}] */
-  async function extractLines(chatId, lines) {
+  async function extractLines(chatId, lines, { minimum, reflectOnSuccess = true, eventAt = 0 } = {}) {
     const talk = lines.filter((l) => l.text && !String(l.text).startsWith('【系统'))
     const isQzone = chatId === 'qzone'
     // 空间动态一条就可能有料；聊天至少要几句
-    if (talk.filter((l) => l.who !== 'bot').length < (isQzone ? 1 : 3)) return { ok: false, message: '内容太少', added: 0, insights: 0 }
+    if (talk.filter((l) => l.who !== 'bot').length < (minimum ?? (isQzone ? 1 : 3))) return { ok: false, message: '内容太少', added: 0, insights: 0 }
     // 带上 QQ 号，模型才能把事记到人头上（群聊、空间里说话的人很多）
     const line = (l) => (l.who === 'bot' ? '我' : l.uid ? `${l.who}(${l.uid})` : l.who) + '：' + l.text
     try {
@@ -671,9 +696,9 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       const chunks = []
       for (let i = 0; i < talk.length; i += 80) chunks.push(talk.slice(i, i + 80))
       let n = 0
-      for (const part of chunks.slice(-3)) n += await extractFacts(chatId, part.map(line).join('\n'))
+      for (const part of chunks) n += await extractFacts(chatId, part.map(line).join('\n'), eventAt)
       log.info(`从 ${chatId} 的${isQzone ? '空间动态' : '聊天'}里提炼了 ${n} 条新记忆`)
-      if (isQzone) return { ok: true, added: n, insights: 0 }
+      if (isQzone || !reflectOnSuccess || talk.filter(l=>l.who!=='bot').length<3) return { ok: true, added: n, insights: 0 }
       // 顺便回顾一次相处经验（用全天的聊天，最多最近 120 行）
       let ins = 0
       try {
@@ -694,16 +719,16 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
   function relatedTo(chatId, transcript) {
     const ppl = new Set([...String(transcript).matchAll(/\((\d{5,})\)/g)].map((m) => m[1]))
     if (chatId.startsWith('private:')) ppl.add(chatId.slice(8))
-    const items = load().items.filter((m) => !m.invalidAt && m.source !== 'event' && m.source !== 'diary')
+    const items = load().items.filter((m) => canRevise(m,chatId) && m.source !== 'event' && m.source !== 'diary')
     const out = items.filter((m) => m.about && ppl.has(String(m.about))).sort((a, b) => b.at - a.at).slice(0, 10)
     for (const h of search(index(), String(transcript).slice(-1500), { limit: 8, minScore: 0.5 })) {
       if (out.length >= 15) break
-      if (!out.some((m) => m.id === h.it.id) && h.it.source !== 'event' && h.it.source !== 'diary') out.push(h.it)
+      if (canRevise(h.it,chatId) && !out.some((m) => m.id === h.it.id) && h.it.source !== 'event' && h.it.source !== 'diary') out.push(h.it)
     }
     return out
   }
 
-  async function extractFacts(chatId, transcript) {
+  async function extractFacts(chatId, transcript, eventAt = 0) {
     const cfg = getConfig()
     const source = chatId === 'qzone' ? '下面是 QQ 空间里的动态（好友发的说说、别人给你的评论、你的回复）' : '下面是一段聊天'
     const related = relatedTo(chatId, transcript)
@@ -718,9 +743,13 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       temperature: 0.2,
     })
     const m = out.match(/\[[\s\S]*\]/)
-    const arr = m ? JSON.parse(m[0]) : []
+    if (!m) throw new Error('记忆提炼没有给出有效列表，保留流水')
+    const arr = JSON.parse(m[0])
+    if (!Array.isArray(arr) || arr.some(x=>!x || typeof x.text!=='string' || !x.text.trim() ||
+        !['add','outdated','update'].includes(x.op || 'add') || (x.op && x.op!=='add' && !x.id)))
+      throw new Error('提炼结果不完整，保留流水')
     let n = 0
-    for (const x of arr.slice(0, 12)) {
+    for (const x of arr) {
       if (!x || !x.text) continue
       if (/^(我|大肥鱼)/.test(String(x.about || '')) || String(x.about || '') === '大肥鱼') continue
       // 关于谁：模型给了 QQ 号就用（群聊、空间里也能记到人头上），私聊默认是对方
@@ -729,28 +758,36 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       const op = String(x.op || 'add')
       const target = known.get(String(x.id || '').replace(/^#/, ''))
       // 补充旧的（你在面板里亲手写的不改写）
-      if (op === 'update' && target && target.source !== 'panel') {
-        if (revise(target.id, x.text, x.importance)) n++
+      if (op==='update' || op==='outdated') {
+        const current=target && load().items.find(row=>row.id===target.id)
+        if (!canRevise(current,chatId) || current.at!==target.at || current.text!==target.text ||
+            pinnedIds(getConfig()).has(current.id) || isJunkMemory(x.text,'auto') ||
+            (about && current.about && String(current.about)!==about) ||
+            (eventAt>0 && eventAt<(current.eventAt||current.at||0))) continue
+      }
+      if (op === 'update' && target) {
+        if (revise(target.id, x.text, x.importance,eventAt)) n++
         continue
       }
       // 旧的过时了：先标过时（这样新的不会被当成重复合并进去），再记新的
       if (op === 'outdated' && target) {
-        invalidate(target.id)
-        const r = add({ text: x.text, aboutName: x.about || target.aboutName || '', about: about || target.about || '', importance: x.importance ?? target.importance ?? 0.5, source: 'auto', chatId })
+        const r = add({ text: x.text, excludeId:target.id, aboutName: x.about || target.aboutName || '', about: about || target.about || '', importance: x.importance ?? target.importance ?? 0.5, source: 'auto', chatId, eventAt })
+        if (r.reason==='capacity') throw new Error(r.message)
         if (r.id || r.updated) {
           invalidate(target.id, r.id || r.updated)
-          log.info(`记忆更新：「${target.text}」过时了 → 「${String(x.text).slice(0, 60)}」`)
+          log.info('同一聊天的一条旧记忆已被新记录替代')
           n++
         }
         continue
       }
-      const r = add({ text: x.text, aboutName: x.about || '', about, importance: x.importance ?? 0.5, source: 'auto', chatId })
+      const r = add({ text: x.text, aboutName: x.about || '', about, importance: x.importance ?? 0.5, source: 'auto', chatId, eventAt })
+      if (r.reason==='capacity') throw new Error(r.message)
       if (r.ok && r.id) n++
     }
     return n
   }
 
-  const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const dayKey = (d = new Date()) => new Date(d.getTime()+8*3600000).toISOString().slice(0,10)
   let busy = false
 
   /**
@@ -762,38 +799,12 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     busy = true
     const today = dayKey()
     const startedAt = Date.now()
-    let added = 0
-    let insights = 0
-    let days = 0
     let profiles = 0
     try {
-      for (const day of hub.chatLogDays()) {
-        if (day > today || (day === today && !o.includeToday)) continue
-        // 同一天整理过一部分的（比如下午那次），只处理之后新增的聊天
-        const done = (load().processed || {})[day] || 0
-        const all = hub.chatLogOf(day)
-        const byChat = new Map()
-        for (const l of all.slice(done)) {
-          if (String(l.chatId).startsWith('system:')) continue
-          if (!byChat.has(l.chatId)) byChat.set(l.chatId, [])
-          byChat.get(l.chatId).push(l)
-        }
-        for (const [chatId, lines] of byChat) {
-          const r = await extractLines(chatId, lines)
-          added += r.added || 0
-          insights += r.insights ? 1 : 0
-        }
-        const s = load()
-        s.processed = s.processed || {}
-        if (day < today) {
-          hub.deleteChatLog(day) // 整理完清空（今天的留着，写日记还要用）
-          delete s.processed[day]
-        } else {
-          s.processed[day] = all.length
-        }
-        save(s)
-        days++
-      }
+      const progressPath=dataDir('modules-data','memory-health','journal-progress.json')
+      const progress = await collectDays({hub,load,save,today,includeToday:o.includeToday,extract:extractLines,log,
+        progress:()=>existsSync(progressPath)?readJson(progressPath,null):{},storeProgress:state=>writeJson(progressPath,state)})
+      const {added,insights,days,pendingChats,pendingDays,unreadable} = progress
       if (days) await learnSelfStyle()
       // 这次记忆有变化的人，重写人物小档案（每次最多 8 个人）
       const live = load()
@@ -801,19 +812,39 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       // 还没有小档案、但已经记了不少事的人也补上（刚升级时一次补几个，按记得的多少排）
       const count = new Map()
       for (const m of live.items) if (m.about && !m.invalidAt) count.set(String(m.about), (count.get(String(m.about)) || 0) + 1)
-      const missing = [...count].filter(([qq, n]) => n >= 3 && !(live.profiles || {})[qq] && !touched.includes(qq)).sort((x, y) => y[1] - x[1]).map(([qq]) => qq)
-      for (const qq of [...touched, ...missing].slice(0, 8)) {
-        try { if (await buildProfile(qq)) profiles++ } catch (error) { log.warn('写人物小档案失败：', error.message) }
+      const missing = [...count].filter(([qq,n])=>n>=3 && !live.profiles?.[qq]).sort((a,b)=>b[1]-a[1]).map(([qq])=>qq)
+      const stale = live.items.filter(m=>!m.invalidAt && m.source==='auto' && m.about && live.profiles?.[m.about] &&
+        m.at>live.profiles[m.about].at).map(m=>String(m.about))
+      const queue = [...new Set([...(live.pendingProfiles||[]), ...touched, ...missing, ...stale])]
+        .filter(qq=>count.get(qq)>=3)
+      const retry = queue.slice(8)
+      for (const qq of queue.slice(0,8)) {
+        try { if (await buildProfile(qq)) profiles++ }
+        catch { retry.push(qq); log.warn('人物小档案未更新，保留原版并排入下轮整理') }
       }
       const s = load()
+      s.pendingProfiles=retry
+      progress.pendingProfiles=retry.length
       // 遗忘：不重要、很久没被想起的自动记忆清掉，记忆库不会越堆越乱
       const before = s.items.length
-      s.items = s.items.filter((m) => !shouldForget(m))
+      const pinned=pinnedIds(getConfig())
+      const retired=new Set(s.retiredIds||[])
+      s.items = s.items.filter(m=>{
+        if (pinned.has(m.id) || !shouldForget(m)) return true
+        try {
+          mkdirSync(dataDir('modules-data','memory-compact'),{recursive:true})
+          appendFileSync(dataDir('modules-data','memory-compact','removed.jsonl'),
+            JSON.stringify({kind:'daily',at:Date.now(),id:m.id,item:m})+'\n',{mode:0o640})
+          retired.add(m.id)
+          return false
+        } catch {log.warn('未能写恢复记录，保留热记忆');return true}
+      })
+      if (retired.size) s.retiredIds=[...retired]
       const forgot = before - s.items.length
-      s.lastConsolidate = { day: today, at: Date.now(), added, insights, days, forgot, profiles }
+      s.lastConsolidate = { day: today, at: Date.now(), ...progress, forgot, profiles }
       save(s)
       log.info(`整理临时记忆：处理了 ${days} 天，新增或更新 ${added} 条长期记忆，更新了 ${insights} 份相处经验、${profiles} 份人物小档案${forgot ? `，忘掉 ${forgot} 条不重要的旧记忆` : ''}`)
-      return { ok: true, added, insights, days, forgot, profiles, message: `整理好了：新增或更新 ${added} 条记忆，更新 ${insights} 份相处经验、${profiles} 份人物小档案${forgot ? `，忘掉 ${forgot} 条旧的` : ''}` }
+      return { ok: true, ...progress, partial:pendingDays>0, forgot, profiles, message: (pendingDays ? '部分待重试（'+pendingDays+' 天）。' : '') + `整理好了：新增或更新 ${added} 条记忆，更新 ${insights} 份相处经验、${profiles} 份人物小档案${forgot ? `，忘掉 ${forgot} 条旧的` : ''}` }
     } catch (error) {
       log.warn('整理临时记忆失败：', error.message)
       return { ok: false, message: error.message }
@@ -849,13 +880,19 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     const cfg = getConfig().memory
     if (!cfg.enabled || !cfg.dailyConsolidate) {
       const cutoff = dayKey(new Date(Date.now() - 14 * 86400_000))
-      for (const day of hub.chatLogDays?.() || []) if (day < cutoff) hub.deleteChatLog(day)
+      const progressFile=dataDir('modules-data','memory-health','journal-progress.json')
+      const pending=existsSync(progressFile)?readJson(progressFile,null):{}
+      const prior=load()
+      if (!pending || prior.lastConsolidate?.unreadable) return
+      for (const day of hub.chatLogDays?.() || []) {
+        if (day<cutoff && !pending[day] && !prior.consolidation?.[day] && !prior.processed?.[day]) hub.deleteChatLog(day)
+      }
       return
     }
     const s = load()
     const today = dayKey()
     const now = new Date()
-    const mins = now.getHours() * 60 + now.getMinutes()
+    const mins = Math.floor((now.getTime()+8*3600000)/60000)%1440
     const runs = s.runs || {}
     const due = (cfg.consolidateTimes || []).filter((t) => {
       const [hh, mm] = String(t).split(':').map(Number)
@@ -880,6 +917,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
 
   return {
     recallHint,
+    retiredIds: () => [...(load().retiredIds||[])],
     searchOnly, markHits, isCooling, recordCooldown, computeRetention,
     add, addEvent, recentEvents, update, remove, restore, recall, contextFor, consolidate, tick, topicScore, importCandidates, importCommit,
     profiles: () => { const s = load(); return Object.entries(s.profiles || {}).map(([qq, p]) => ({ qq, ...p })).sort((a, b) => b.at - a.at) },
