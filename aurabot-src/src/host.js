@@ -1,3 +1,4 @@
+import { dayPlan } from './core/fish-life.mjs'
 // Aurabot · 宿主半边（DSH 插件入口）
 //
 // 让 DSH 里的 AI 以独立 QQ 号「大肥鱼」住在 QQ 里：
@@ -18,6 +19,7 @@ import { createLogger } from './core/logger.js'
 import { registerSecret, redact } from './core/redact.js'
 import { createOneBotClient } from './onebot/client.js'
 import { createSnowLumaManager, DOWNLOAD_PAGE } from './snowluma/manager.js'
+import { purposeConfig, purposeResult } from './purpose/module.js'
 import { createHub, workspaceDirOf } from './chat/hub.js'
 import { createLocal, fileOf, toImageBuffer } from './local/local.js'
 import { createGroupRoles } from './chat/group-roles.js'
@@ -252,11 +254,17 @@ export function apply(ctx) {
       return runCommand(cmd, msg, { getConfig, setConfig, mutes, hub, mood: use('mood'), memory: use('memory'), qzone: use('diary'), song: use('song'), listModels, defaultModel: () => defaultModel(ctx, { model: {} }), extraCommands: mods.commands() })
     },
     isMuted: (chatId) => mutes.muted(chatId),
+    setMute: (chatId, min) => mutes.set(chatId, min),
+    clearMute: (chatId) => mutes.clear(chatId),
     moodEffects: () => use('mood')?.effects?.() ?? null,
     availableModels: () => modelCache,
     // 模块（重）启动代际：模块热重载后工具名没变、但实例换了，hub 要据此重挂工具（issue #73）
     toolsGeneration: () => (mods ? mods.generation?.() || 0 : 0),
     hooks: {
+      asleep: (now) => {
+        const life = use('life-state')
+        return life?.isAsleep?.(now) ?? life?.state?.()?.asleep ?? false
+      },
       message: (msg) => mods.claim('message', msg),
       reply: (text, info) => mods.filter('reply', text, info),
       deniedTools: () => bridge?.deniedTools() || [],
@@ -321,6 +329,7 @@ export function apply(ctx) {
 
   // ---------- 模块 ----------
   const core = {
+    dayPlan,
     hub, onebot, snowluma, local, groupRoles, mutes, logger, bridge: null,
     root: ROOT,
     ask: (opts) => askModel(ctx, { cfg: getConfig(), ...opts }),
@@ -482,15 +491,14 @@ export function apply(ctx) {
     return walk(value)
   }
   // 「目的引擎」聚合：purpose 是默认关的独立内置模块，没开时 available=false，面板显示引导文案，不报错。
-  // 安静时段真相 = speakUp 醒着窗口（与 purpose/module.js 的 purposeConfig 派生保持一致）。
+  // 摘要和调度使用相同的目的引擎配置。
   function purposeOverview() {
     const pu = use('purpose')
     const ext = (cfg.ext && cfg.ext.purpose) || {}
     const sp = cfg.speakUp || {}
-    const pad2 = (n) => String(n % 24).padStart(2, '0')
-    const awakeFrom = Number.isFinite(sp.awakeFrom) ? sp.awakeFrom : 8
-    const awakeTo = Number.isFinite(sp.awakeTo) ? sp.awakeTo : 23
-    const quiet = awakeTo >= 24 || awakeFrom >= awakeTo ? { quietStart: '00:00', quietEnd: '00:00' } : { quietStart: pad2(awakeTo) + ':00', quietEnd: pad2(awakeFrom) + ':00' }
+    const quiet = purposeConfig(cfg)
+    const awakeFrom = ext.awakeFrom ?? sp.awakeFrom ?? 8
+    const awakeTo = ext.awakeTo ?? sp.awakeTo ?? 23
     return {
       available: typeof pu?.status === 'function',
       enabled: ext.enabled === true,
@@ -501,7 +509,10 @@ export function apply(ctx) {
       pacing: ['conservative', 'default', 'active'].includes(ext.pacing) ? ext.pacing : 'default',
       quietStart: quiet.quietStart,
       quietEnd: quiet.quietEnd,
-      dailyMax: Number.isFinite(sp.maxPerDay) ? sp.maxPerDay : null,
+      dailyMax: quiet.dailyMax,
+      gapMinMinutes: quiet.gapMinMs / 60000,
+      gapMaxMinutes: quiet.gapMaxMs / 60000,
+      sleeping: hub.isProactiveQuiet(),
       awakeFrom,
       awakeTo,
     }
@@ -545,8 +556,7 @@ export function apply(ctx) {
     const pu = use('purpose')
     if (typeof pu?.run !== 'function') return { ok: false, available: false, message: '目的引擎模块没在跑' }
     const r = await pu.run('面板')
-    const msg = r && { sent: '已经去找你了', silent: '她这轮想了想，决定不说（不硬发）', muted: '主人在私聊里让她闭嘴了', disabled: '目的引擎开关是关的' }[r.outcome]
-    return { ok: !r || r.outcome !== 'disabled', message: msg || (r ? `这轮结束：${r.outcome}` : '没有结果'), result: redactTokens(r) }
+    return { ...purposeResult(r), result: redactTokens(r) }
   })
   route('/panel/purpose/config', async (req) => {
     const b = await readBody(req)
@@ -556,13 +566,23 @@ export function apply(ctx) {
     if (b.carrier === 'qq' || b.carrier === 'pet') extPatch.carrier = b.carrier
     if (typeof b.petFallbackToQQ === 'boolean') extPatch.petFallbackToQQ = b.petFallbackToQQ
     if (['conservative', 'default', 'active'].includes(b.pacing)) extPatch.pacing = b.pacing
+    const prev = purposeOverview()
+    const from = b.awakeFrom ?? prev.awakeFrom
+    const to = b.awakeTo ?? prev.awakeTo
+    if (b.awakeFrom != null || b.awakeTo != null) {
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to > 24 || Math.max(9, from) >= to)
+        return { ok: false, message: '请输入与 09:00–23:30 有交集的整点起止时段' }
+      Object.assign(extPatch, { awakeFrom: from, awakeTo: to })
+    }
+    if (b.maxPerDay != null) {
+      if (!Number.isInteger(b.maxPerDay) || b.maxPerDay < 0 || b.maxPerDay > 20)
+        return { ok: false, message: '每日上限需为 0–20 的整数' }
+      extPatch.maxPerDay = b.maxPerDay
+    }
     if (Object.keys(extPatch).length) patch.ext = { purpose: extPatch }
-    const spPatch = {}
-    for (const k of ['awakeFrom', 'awakeTo', 'maxPerDay']) if (Number.isFinite(b[k])) spPatch[k] = Math.max(0, Math.floor(b[k]))
-    if (Object.keys(spPatch).length) patch.speakUp = spPatch
     if (!Object.keys(patch).length) return { ok: false, message: '没有可保存的字段' }
     setConfig(mergeFromPanel(cfg, patch))
-    log.info(`面板已保存目的引擎设置｜${Object.keys(extPatch).map((k) => k + '=' + extPatch[k]).concat(Object.keys(spPatch).map((k) => k + '=' + spPatch[k])).join(' ')}`)
+    log.info(`面板已保存目的引擎设置｜${Object.keys(extPatch).map((k) => k + '=' + extPatch[k]).join(' ')}`)
     return { ok: true, purpose: purposeOverview() }
   })
   route('/panel/pet/status', async () => ({ ok: true, pet: petStatus() }))

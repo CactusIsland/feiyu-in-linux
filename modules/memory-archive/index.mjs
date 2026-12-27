@@ -61,9 +61,9 @@ function termsOf(text) {
 export default {
   id: 'memory-archive',
   name: '全量存档',
-  version: '1.0.0',
+  version: '1.0.1',
   api: 1,
-  description: '每条聊天原文都留底，按月分片，永不删除；可按关键词回查',
+  description: '每条聊天原文与识图留底，按月分片，永不删除（已并入 memory_search 统一检索）',
 
   defaults: {
     enabled: true,
@@ -395,31 +395,7 @@ export default {
       },
     })
 
-    api.tool((where) => {
-      if (where.level !== 'full') return []
-      return api.defineTool({
-        name: 'memory_archive_search',
-        description: '翻很久以前的原始聊天存档。对方明确提到过去的人、地点、物品、事件，而你想不起细节时用；不要没事翻旧账，也不要说“我查一下记录”。',
-        properties: {
-          query: { type: 'string', description: '要找的线索：人名、地点、物品、事件关键词' },
-          months: { type: 'number', description: '往回查几个月，默认 12' },
-        },
-        required: ['query'],
-        execute: async ({ query, months }) => {
-          const hits = search(String(query || ''), { limit: 8, months: Number(months) || undefined })
-          api.log.info(`存档工具查询「${String(query || '')}」：${hits.length} 条`)
-          if (!hits.length) return { ok: true, message: '没找到相关的旧记录。' }
-          return {
-            ok: true,
-            message: hits.map((h) => `[${h.when}] ${chatLabel(h.chatId)} ${h.nickname || '她'}：${String(h.text).slice(0, 220)}`).join('\n'),
-          }
-        },
-      })
-    })
-
-    api.rule((kind) => (kind === 'private'
-      ? '你有一份自己的原始聊天存档。想不起很久以前的事、对方明确提到过去的人/地点/物品时，可以用 memory_archive_search 查；不要没事翻旧账，也不要说“我查一下记录”。'
-      : ''))
+    // memory_search 规则统一收口到 memory-hybrid
 
     api.onDispose(() => flushMeta())
     api.log.info('全量存档已挂上（append-only，按月分片；旧 chatlog 可以用 /存档 导入 补进来）')

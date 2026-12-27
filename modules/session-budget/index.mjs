@@ -27,9 +27,9 @@ function dayKey(d = new Date()) {
 export default {
   id: 'session-budget',
   name: '会话预算',
-  version: '1.0.0',
+  version: '1.2.0',
   api: 1,
-  description: '看每个聊天的真实 token 用量；手动/按需先留纸条再重置会话，省上下文',
+  description: '看每个聊天的真实 token 用量；手动/按需先留纸条再重置会话，支持历史超限会话兜底归档',
 
   defaults: {
     enabled: true,
@@ -71,6 +71,7 @@ export default {
     const usageCache = new Map()
     let checking = false
     let rotating = false
+    let lastUsageErrorAt = 0
     const warned = new Map()
 
     async function sessionUsage(sessionId) {
@@ -79,7 +80,7 @@ export default {
       const hit = usageCache.get(sessionId)
       if (hit && now - hit.at < 30_000) return hit.value
       try {
-        const { stdout } = await run(PY, [USAGE_SCRIPT, sessionId], { timeout: 20000, windowsHide: true })
+        const { stdout } = await run(PY, [USAGE_SCRIPT, sessionId, '--root', DSH], { timeout: 20000, windowsHide: true })
         const value = JSON.parse(String(stdout || '{}'))
         usageCache.set(sessionId, { at: now, value })
         return value
@@ -100,6 +101,10 @@ export default {
       const usage = await sessionUsage(entry.sessionId)
       const last = usage.last || {}
       const promptTokens = Number(last.promptTokens || 0)
+      const rawAt = last.at
+      const lastAt = typeof rawAt === 'number'
+        ? (Number.isFinite(rawAt) && rawAt > 0 ? rawAt : 0)
+        : (Date.parse(String(rawAt || '')) || 0)
       return {
         ok: Boolean(usage.ok !== false),
         chatId,
@@ -110,6 +115,7 @@ export default {
         cacheReadTokens: Number(last.cacheReadTokens || 0),
         outputTokens: Number(last.outputTokens || 0),
         turns: Number(usage.turns || 0),
+        lastAt,
         warnTokens: Number(api.settings().warnTokens) || 8000,
         rotateTokens: Number(api.settings().rotateTokens) || 14000,
         error: usage.error || '',
@@ -126,6 +132,24 @@ export default {
       }
       out.sort((a, b) => (Number(a.t) || 0) - (Number(b.t) || 0))
       return out
+    }
+
+    function staleLinesOf(chatId) {
+      try {
+        const mi = api.use?.('message-index')
+        if (!mi || typeof mi.recentByChat !== 'function') return []
+        const rows = mi.recentByChat(chatId, 40) || []
+        const peerLabel = String(chatId || '').startsWith('group:') ? '群友' : '对方'
+        return rows
+          .filter((r) => r && String(r.text || '').trim())
+          .map((r) => ({
+            t: Number(r.at) || 0,
+            who: r.role === 'assistant' ? 'bot' : peerLabel,
+            text: String(r.text || ''),
+          }))
+      } catch (error) {
+        return []
+      }
     }
 
     const lastTalkAt = (chatId) => {
@@ -147,33 +171,76 @@ export default {
         return { ok: false, message: '连续性纸条模块没在跑，先不轮转' }
       }
       rotating = true
+      let scheduled = false
       try {
-        const lines = linesOf(chat)
-        if (!lines.length) return { ok: false, message: '今天没有可整理的聊天，先不轮转' }
-        const before = await usageOf(chat)
-        const saved = await continuity.updateChat(chat, lines, { force: true })
-        if (!saved) return { ok: false, message: '没能留下连续性纸条，先不轮转' }
-        if (api.settings().dryRun) {
-          return { ok: true, message: `演练：已更新 ${chat} 的连续性纸条，但没有重置会话${before.promptTokens ? `（当前约 ${before.promptTokens} tokens）` : ''}。` }
+        let lines = linesOf(chat)
+        let stale = false
+        if (!lines.length) {
+          lines = staleLinesOf(chat)
+          stale = true
         }
-        log.entries.push({ at: Date.now(), chatId: chat, reason, promptTokens: before.promptTokens || 0 })
-        log.days[dayKey()] = rotationsToday() + 1
-        saveLog()
-        // 等命令回复 / 当前回合收尾后再重置
+        const checkpointSession = sessions()[chat]?.sessionId
+        if (!checkpointSession) return { ok: false, message: '这个聊天没有待归档会话' }
+        const before = await usageOf(chat)
+        if (!lines.length && !stale) return { ok: false, message: '今天没有可整理的聊天，先不轮转' }
+
+        let saved = false
+        let noteStatus = '已留下连续性纸条'
+        const hasIncoming = lines.some((l) => l && l.who !== 'bot' && l.who !== '她' && l.who !== '我')
+        if (lines.length && hasIncoming) {
+          saved = await continuity.updateChat(chat, lines, { force: true })
+          if (!saved && !stale) return { ok: false, message: '没能留下连续性纸条，先不轮转' }
+          if (!saved && stale) noteStatus = '历史纸条生成跳过（将直接重置）'
+        } else if (!stale) {
+          return { ok: false, message: '今天没有可整理的聊天，先不轮转' }
+        } else {
+          noteStatus = '无可用历史消息（将直接重置）'
+          api.log.info(`历史超限会话轮转兜底：${chat}（lastAt=${before.lastAt || 0}, tokens=${before.promptTokens || 0}），无最近流水及索引原文`)
+        }
+
+        if (api.settings().dryRun) {
+          return { ok: true, message: `演练：${chat} ${noteStatus}，但没有重置会话${before.promptTokens ? `（当前约 ${before.promptTokens} tokens）` : ''}。` }
+        }
+        const fingerprint = (rows) => JSON.stringify(rows.map(l => [l.t, l.who, l.text]))
+        const checkpoint = stale ? '' : fingerprint(lines)
+        // 只有摘要之后没有新消息、且仍是同一会话，才能安全归档。
+        scheduled = true
         api.later(8000, () => {
           try {
-            hub.resetChat?.(chat)
-            api.log.info(`会话已轮转：${chat}（${reason}），重置前约 ${before.promptTokens || 0} tokens`)
+            const recentNow = linesOf(chat)
+            const changed = stale ? recentNow.length > 0 : fingerprint(recentNow) !== checkpoint
+            if (sessions()[chat]?.sessionId !== checkpointSession || changed) {
+              api.log.info('会话轮转取消：摘要后聊天有更新，下次再整理')
+              return
+            }
+            const resetOk = Boolean(hub.resetChat?.(chat))
+            if (!resetOk || sessions()[chat]) {
+              api.log.warn(`会话轮转失败：${chat} resetChat 未移除活跃会话映射`)
+              return
+            }
+            log.entries.push({
+              at: Date.now(),
+              chatId: chat,
+              reason,
+              stale,
+              noteSaved: saved,
+              promptTokens: before.promptTokens || 0,
+              lastAt: before.lastAt || 0,
+            })
+            log.days[dayKey()] = rotationsToday() + 1
+            saveLog()
+            usageCache.delete(checkpointSession)
+            api.log.info(`会话已轮转（映射已重置，DSH 归档异步执行）：${chat}（${reason}${stale ? '·历史兜底' : ''}），归档前约 ${before.promptTokens || 0} tokens`)
           } catch (error) {
-            api.log.warn(`轮转 ${chat} 失败：` + error.message)
-          }
+            api.log.warn('会话轮转失败：' + error.message)
+          } finally { rotating = false }
         })
         return {
           ok: true,
-          message: `已给 ${chat} 留下连续性纸条，8 秒后重置会话${before.promptTokens ? `（重置前约 ${before.promptTokens} tokens）` : ''}。记忆和全量存档都不会丢。`,
+          message: `已给 ${chat} ${noteStatus}，8 秒后重置会话${before.promptTokens ? `（重置前约 ${before.promptTokens} tokens）` : ''}。记忆和全量存档都不会丢。`,
         }
       } finally {
-        rotating = false
+        if (!scheduled) rotating = false
       }
     }
 
@@ -188,7 +255,13 @@ export default {
         for (const [chatId, entry] of candidates) {
           if (!entry?.sessionId) continue
           const usage = await usageOf(chatId)
-          if (!usage.ok) continue
+          if (!usage.ok) {
+            if (Date.now() - lastUsageErrorAt > 3600000) {
+              lastUsageErrorAt = Date.now()
+              api.log.warn('会话预算读不到真实用量，未执行轮转：' + usage.error)
+            }
+            continue
+          }
           if (usage.promptTokens >= (Number(cfg.warnTokens) || 8000)) {
             const lastWarn = Number(warned.get(chatId)) || 0
             if (now - lastWarn > 3600_000) {
@@ -199,7 +272,9 @@ export default {
           if (!cfg.autoRotate) continue
           if (usage.promptTokens < (Number(cfg.rotateTokens) || 14000)) continue
           if (rotationsToday() >= (Number(cfg.maxRotationsPerDay) || 3)) break
-          const idle = now - lastTalkAt(chatId)
+          const lastTalk = lastTalkAt(chatId) || Number(usage.lastAt) || 0
+          if (!lastTalk) continue
+          const idle = now - lastTalk
           if (idle < (Number(cfg.idleMinutes) || 15) * 60_000) continue
           const r = await rotate(chatId, 'auto')
           if (r.ok) break
@@ -231,7 +306,7 @@ export default {
 
     api.every(Math.max(5, Number(api.settings().checkMinutes) || 15) * 60_000, tick, '会话预算')
     api.later(2 * 60_000, tick)
-    api.log.info('会话预算已挂上（默认只提醒；/预算 轮转 手动轮转）')
+    api.log.info('会话预算 v1.2 已挂上（真实用量读取、历史会话 lastAt + message-index 兜底归档）')
 
     return { usageOf, rotate, tick, rotationsToday }
   },

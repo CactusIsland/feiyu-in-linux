@@ -5,7 +5,6 @@
 
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 const DSH = process.env.DSH_HOME || '/root/.dsh'
@@ -15,16 +14,20 @@ const USAGE_SCRIPT = DSH + '/plugins-data/aurabot/modules/self-inspect/session_u
 const PY = '/usr/bin/python3'
 let usageCache = { at: 0, key: '', value: null }
 
+// 群里 @ 问 token/上下文统计时直出；主人私聊只拦截明确问“上下文/token 用量”的语句，
+// 不拦截含“记忆/记得多少”的日常对话（交给大模型调 recall 工具正常回忆）。
+const GROUP_INSPECT_RE = /(上下文|context|token|多少字|记忆几条|记得多少条|会话状态)/i
+const OWNER_INSPECT_RE = /^(?:查一下|看看|看下|帮我查下?)?(?:当前|现在|这个|我的)?(?:上下文|context|token)(?:用量|情况|多少|有多大)?[？?]?$/i
+
 /** @type {import('../aurabot').AurabotModule} */
 export default {
   id: 'self-inspect',
   name: '自己的后台',
-  version: '1.0.0',
+  version: '1.0.1',
   api: 1,
   description: '让她能查自己的状态、余额、记忆和日志（只有主人能问）',
 
   setup(api) {
-    const dataDir = () => join(homedir(), '.dsh', 'plugins-data', 'aurabot')
     const owner = () => String(api.config().ownerQQ || '')
 
     const redact = (s) => String(s || '')
@@ -58,7 +61,7 @@ export default {
       const now = Date.now()
       if (usageCache.key === sessionId && now - usageCache.at < 30_000) return usageCache.value
       try {
-        const { stdout } = await runPy(PY, [USAGE_SCRIPT, sessionId], { timeout: 20000, windowsHide: true })
+        const { stdout } = await runPy(PY, [USAGE_SCRIPT, sessionId, '--root', DSH], { timeout: 20000, windowsHide: true })
         const value = JSON.parse(String(stdout || '{}'))
         usageCache = { at: now, key: sessionId, value }
         return value
@@ -88,7 +91,6 @@ export default {
       const sessions = (() => { try { return hub.sessions ? hub.sessions() : {} } catch (error) { return {} } })()
       const chatId = chat && chat.chatId ? chat.chatId : ''
       const entry = sessions[chatId] || null
-      const personaChars = (() => { try { return String(api.config().persona?.current || '').length } catch (error) { return 0 } })()
       const usage = await sessionUsage(entry && entry.sessionId)
       return {
         chat,
@@ -175,63 +177,38 @@ export default {
       return [
         api.defineTool({
           name: 'self_status',
-          description: '看自己的后台概况：开关、模型、人格、记忆条数、余额、群/私聊白名单。主人问「你现在怎么样」「后台什么情况」时用。',
-          properties: {},
-          execute: async () => ({ ok: true, message: fmt(await status()) }),
-        }),
-        api.defineTool({
-          name: 'self_balance',
-          description: '查自己还剩多少钱（openlux 生图额度 + DeepSeek 余额）。',
-          properties: {},
-          execute: async () => {
-            const w = await wallet()
-            if (!w) return { ok: false, message: '钱包模块没在跑' }
-            const ds = w.deepseek
-            const dsText = !ds ? 'DeepSeek 没查' : ds.ok ? `${ds.total} ${ds.currency}` : `查不到（${ds.message}）`
-            return { ok: true, message: `openlux 剩 ${w.openlux.remaining} 美元（画了 ${w.openlux.images} 张）｜ DeepSeek 剩 ${dsText}` }
+          description: '查看自己的后台运行状态与诊断信息（仅主人私聊可用）。scope 可选：status(总览，默认) / balance(余额) / config(设置) / logs(最近30行日志) / memory(记忆条数与最近记忆) / context(当前会话上下文与token用量) / sessions(所有会话列表) / modules(模块加载状态)。',
+          properties: {
+            scope: {
+              type: 'string',
+              enum: ['status', 'balance', 'config', 'logs', 'memory', 'context', 'sessions', 'modules'],
+              description: '要查哪一项，默认 status',
+            },
           },
-        }),
-        api.defineTool({
-          name: 'self_config',
-          description: '看自己的关键设置（模型、人格、记忆、语音、生图、群规矩、白名单）。主人问「你的设置」时用。',
-          properties: {},
-          execute: async () => ({ ok: true, message: fmt(configView()) }),
-        }),
-        api.defineTool({
-          name: 'self_logs',
-          description: '看自己最近 30 行日志（已脱敏）。主人问「你刚才怎么了」「有没有报错」时用。',
-          properties: {},
-          execute: async () => ({ ok: true, message: logTail(30).join('\n') || '没有日志' }),
-        }),
-        api.defineTool({
-          name: 'self_memory',
-          description: '看自己记住了多少条、最记得谁。',
-          properties: {},
-          execute: async () => {
-            const mem = api.use('memory')
-            if (!mem) return { ok: false, message: '记忆模块没在跑' }
-            const stats = mem.stats()
-            const list = mem.list('').filter((m) => !m.invalidAt).slice(0, 10)
-            return { ok: true, message: fmt({ stats, recent: list.map((m) => ({ text: m.text, importance: m.importance, tags: m.tags })) }) }
+          required: [],
+          execute: async ({ scope = 'status' } = {}) => {
+            const s = String(scope || 'status').trim().toLowerCase()
+            if (s === 'balance') {
+              const w = await wallet()
+              if (!w) return { ok: false, message: '钱包模块没在跑' }
+              const ds = w.deepseek
+              const dsText = !ds ? 'DeepSeek 没查' : ds.ok ? `${ds.total} ${ds.currency}` : `查不到（${ds.message}）`
+              return { ok: true, message: `openlux 剩 ${w.openlux.remaining} 美元（画了 ${w.openlux.images} 张）｜ DeepSeek 剩 ${dsText}` }
+            }
+            if (s === 'config') return { ok: true, message: fmt(configView()) }
+            if (s === 'logs') return { ok: true, message: logTail(30).join('\n') || '没有日志' }
+            if (s === 'memory') {
+              const mem = api.use('memory')
+              if (!mem) return { ok: false, message: '记忆模块没在跑' }
+              const stats = mem.stats()
+              const list = mem.list('').filter((m) => !m.invalidAt).slice(0, 10)
+              return { ok: true, message: fmt({ stats, recent: list.map((m) => ({ text: m.text, importance: m.importance, tags: m.tags })) }) }
+            }
+            if (s === 'context') return { ok: true, message: fmt(await contextInfo(chat)) }
+            if (s === 'sessions') return { ok: true, message: fmt(sessionsInfo()) }
+            if (s === 'modules') return { ok: true, message: fmt(modulesInfo()) }
+            return { ok: true, message: fmt(await status()) }
           },
-        }),
-        api.defineTool({
-          name: 'self_context',
-          description: '看自己的上下文占了多少：记忆条数与字数、今天聊了多少、会话用的是哪个模型。主人问「你上下文多大了」「你记得多少东西」时用。',
-          properties: {},
-          execute: async () => ({ ok: true, message: fmt(await contextInfo(chat)) }),
-        }),
-        api.defineTool({
-          name: 'self_sessions',
-          description: '看自己现在有多少个聊天会话、分别对应谁。',
-          properties: {},
-          execute: async () => ({ ok: true, message: fmt(sessionsInfo()) }),
-        }),
-        api.defineTool({
-          name: 'self_modules',
-          description: '看自己装了哪些模块、哪些在跑、哪个报错了。',
-          properties: {},
-          execute: async () => ({ ok: true, message: fmt(modulesInfo()) }),
         }),
       ]
     })
@@ -266,14 +243,15 @@ export default {
       return { ok: true, lines: logTail(n) }
     })
 
-    // 群聊里被 @ 问「上下文」：直接回具体数字，不交给模型，任何群都生效
     api.on('message', async (msg) => {
       if (!msg) return false
-      const text = String(msg.text || '')
-      if (!/上下文|context|token|多少字|记忆|会话|记得多少/i.test(text)) return false
+      const text = String(msg.text || '').trim()
       const inGroup = msg.kind === 'group'
-      if (inGroup && !msg.mentioned) return false
-      if (!inGroup && String(msg.userId) !== owner()) return false
+      if (inGroup) {
+        if (!msg.mentioned || !GROUP_INSPECT_RE.test(text)) return false
+      } else {
+        if (String(msg.userId) !== owner() || !OWNER_INSPECT_RE.test(text)) return false
+      }
 
       const info = await contextInfo(msg)
       const u = info.realUsage || {}
@@ -290,7 +268,7 @@ export default {
       return true
     })
 
-    api.log.info('自己的后台已挂上（主人私聊里可用 self_* 工具；群里 @ 问上下文会直接报数）')
+    api.log.info('自己的后台已挂上（主人私聊里可用 self_* 工具；已解除对「记忆」对话的误拦截）')
     return { status, logTail }
   },
 }

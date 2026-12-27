@@ -5,9 +5,8 @@
 //  2) DeepSeek：官方有余额接口 /user/balance，直接读，低于阈值就提醒。
 // 两边见底都在 QQ 里叫你。
 
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, readdirSync, renameSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { homedir } from 'node:os'
 const DSH = process.env.DSH_HOME || '/root/.dsh'
 
 /** @type {import('../aurabot').AurabotModule} */
@@ -26,7 +25,7 @@ function realImageSpend() {
 export default {
   id: 'wallet',
   name: '钱包',
-  version: '1.1.0',
+  version: '1.1.1',
   api: 1,
   description: '盯着两边余额：openlux 按张记账，DeepSeek 直接查，见底在 QQ 提醒',
 
@@ -57,14 +56,22 @@ export default {
     const imageDir = () => resolve(api.dataDir(), '..', '..', 'imagegen')
 
     const load = () => {
-      try { return JSON.parse(readFileSync(stateFile(), 'utf8')) || {} } catch (error) { return {} }
+      try { return JSON.parse(readFileSync(stateFile(), 'utf8')) || {} } catch (error) {
+        if (error.code === 'ENOENT') return {}
+        throw error
+      }
     }
     const save = (s) => {
-      try { writeFileSync(stateFile(), JSON.stringify(s, null, 2)) } catch (error) { api.log.warn('钱包状态写不进去：' + error.message) }
+      const dest = stateFile()
+      writeFileSync(dest + '.tmp', JSON.stringify(s, null, 2), { mode: 0o640 })
+      renameSync(dest + '.tmp', dest)
     }
 
     const countImages = () => {
-      try { return readdirSync(imageDir()).filter((n) => /\.(png|jpe?g|webp)$/i.test(n)).length } catch (error) { return 0 }
+      try { return readdirSync(imageDir()).filter((n) => /\.(png|jpe?g|webp)$/i.test(n)).length } catch (error) {
+        if (error.code === 'ENOENT') return 0
+        throw error
+      }
     }
 
     function settle() {
@@ -72,7 +79,10 @@ export default {
       const st = load()
       const count = countImages()
       const price = Math.max(0, numOr(cfg.pricePerImage, 0.0375))
-      if (typeof st.count !== 'number') st.count = count
+      if (typeof st.count !== 'number') {
+        st.count = count
+        save(st)
+      }
       if (count > st.count) {
         const cost = (count - st.count) * price
         st.remaining = Math.max(0, numOr(st.remaining, numOr(cfg.initialBalanceUsd, 0)) - cost)
@@ -113,16 +123,17 @@ export default {
 
     async function summary() {
       const cfg = S()
+      const ds = cfg.deepseekEnabled ? await deepseekBalance() : null
       const st = settle()
       const remaining = numOr(st.remaining, numOr(cfg.initialBalanceUsd, 0))
-      const ds = cfg.deepseekEnabled ? await deepseekBalance() : null
+      const real = realImageSpend()
       return {
         ok: true,
         openlux: {
           images: st.count || 0,
           spent: Number(numOr(st.spent, 0).toFixed(3)),
-          realSpent: realImageSpend().totalUsd,
-          realImages: realImageSpend().count,
+          realSpent: real.totalUsd,
+          realImages: real.count,
           remaining: Number(remaining.toFixed(3)),
           price: numOr(cfg.pricePerImage, 0.0375),
           alertBelow: numOr(cfg.alertBelowUsd, 1),
@@ -131,41 +142,54 @@ export default {
       }
     }
 
-    async function alertOwner(text) {
-      const owner = String(api.config().ownerQQ || '')
-      if (!owner) return
-      try { await api.send(`private:${owner}`, text) } catch (error) { api.log.warn('提醒主人失败：' + error.message) }
+    // 只约束后台提醒，主动查询余额和记账仍可用。
+    function quiet(now = Date.now()) {
+      try {
+        if (api.core?.hub?.isProactiveQuiet?.()) return true
+        const hour = Number(new Intl.DateTimeFormat('en-GB', {
+          hour: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai',
+        }).format(now))
+        if (hour < 9 || hour >= 23) return true
+        const life = api.use?.('life-state')
+        return Boolean(life?.isAsleep?.(now) ?? life?.state?.()?.asleep)
+      } catch { return true }
     }
 
+    const due = (st, field) => !st[field] || Date.now() - st[field] >= 48 * 3600_000
+
+    async function alertOwner(field, text) {
+      const owner = String(api.config().ownerQQ || '')
+      if (!owner || quiet() || !S().enabled || !due(load(), field)) return
+      try {
+        const result = await api.send('private:' + owner, text)
+        if (!(result?.status === 'sent' || result?.sent > 0)) {
+          api.log.warn('余额提醒未获得发送回执，稍后再查')
+          return
+        }
+        // 余额查询、发送都有等待时间。只在最新账本上补写时间戳，保留并发的充值和扣费。
+        const latest = load()
+        latest[field] = Date.now()
+        save(latest)
+        api.log.info(field === 'alertedAt' ? 'openlux 余额提醒已发送' : 'DeepSeek 余额提醒已发送')
+      } catch (error) { api.log.warn('余额提醒失败：' + error.message) }
+    }
+
+    let busy = false
     async function check() {
-      const cfg = S()
-      if (!cfg.enabled) return
-      const st = load()
-      const now = Date.now()
-
-      // openlux
-      const s = await summary()
-      if (s.openlux.remaining > 0 && s.openlux.remaining <= s.openlux.alertBelow) {
-        if (!st.alertedAt || now - st.alertedAt > 6 * 3600_000) {
-          st.alertedAt = now
-          save(st)
-          await alertOwner(`openlux 快见底了… 剩 ${s.openlux.remaining} 美元，已经画了 ${s.openlux.images} 张。\n记得去后台充点，不然我就要饿着了`)
-          api.log.info(`openlux 余额提醒：${s.openlux.remaining}`)
+      if (busy || !S().enabled) return
+      busy = true
+      try {
+        settle()
+        if (quiet()) return
+        const s = await summary()
+        if (quiet() || !S().enabled) return
+        if (s.openlux.remaining > 0 && s.openlux.remaining <= s.openlux.alertBelow) {
+          await alertOwner('alertedAt', `openlux 本地估算还剩 ${s.openlux.remaining} 美元，计入 ${s.openlux.images} 张图。记得核对供应商余额。`)
         }
-      }
-
-      // DeepSeek
-      if (cfg.deepseekEnabled && s.deepseek && s.deepseek.ok) {
-        const below = numOr(cfg.deepseekAlertBelow, 5)
-        if (s.deepseek.total <= below) {
-          if (!st.dsAlertedAt || now - st.dsAlertedAt > 6 * 3600_000) {
-            st.dsAlertedAt = now
-            save(st)
-            await alertOwner(`DeepSeek 余额不多了：${s.deepseek.total} ${s.deepseek.currency}。\n再不理我，我可就要断粮了`)
-            api.log.info(`DeepSeek 余额提醒：${s.deepseek.total} ${s.deepseek.currency}`)
-          }
+        if (S().deepseekEnabled && s.deepseek?.ok && s.deepseek.total <= numOr(S().deepseekAlertBelow, 5)) {
+          await alertOwner('dsAlertedAt', `DeepSeek 余额不多了，查询结果为 ${s.deepseek.total} ${s.deepseek.currency}。`)
         }
-      }
+      } finally { busy = false }
     }
 
     api.every(Math.max(5, numOr(S().checkMinutes, 30)) * 60_000, check, '钱包检查')

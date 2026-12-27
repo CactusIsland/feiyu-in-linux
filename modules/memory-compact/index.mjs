@@ -19,7 +19,7 @@ const DAY = 86400_000
 export default {
   id: 'memory-compact',
   name: '记忆压缩带',
-  version: '3.0.0',
+  version: '3.1.0',
   api: 1,
   description: '记忆像人一样：几小时压一次、慢慢淡化、按遗忘曲线真忘；满 100 条压到 50',
 
@@ -34,7 +34,7 @@ export default {
     maxGen: 0, // 0 = 不限代数
     countCap: 100,
     countTarget: 50,
-    sources: 'auto,tool',
+    sources: 'auto,tool,event,digest',
     maxGroupsPerRun: 2,
     // 遗忘
     forgetEnabled: true,
@@ -106,13 +106,17 @@ export default {
     }
 
     let busy = false
+    let groupsRemaining = 0
 
-    /** 像人一样「还记得多牢」：0~1。被想起过的、重要的，衰减得慢。 */
+    /** 像人一样「还记得多牢」：0~1。统一复用 features/memory.js 的 computeRetention（event 限 hitDays<=2）。 */
     function retention(m, now) {
+      const halfLife = Math.max(0.2, numOr(S().halfLifeDays, 21))
+      const fn = api.lib?.('features/memory.js')?.computeRetention
+      if (typeof fn === 'function') return fn(m, now, { halfLifeDays: halfLife, typeAware: true })
       const last = Math.max(Number(m.at) || 0, Number(m.lastHit) || 0)
       const days = Math.max(0, (now - last) / DAY)
-      const halfLife = Math.max(0.2, numOr(S().halfLifeDays, 21))
-      const strength = 1 + Math.min(10, Number(m.hitDays) || 0) // 被想起来的次数越多，记得越牢
+      const isEvent = Boolean(m) && (m.type === 'event' || m.source === 'event') && !m.protected
+      const strength = 1 + Math.min(isEvent ? 2 : 10, Number(m.hitDays) || 0)
       const importance = Math.max(0.05, Math.min(1, Number(m.importance) || 0.5))
       const tau = halfLife * strength * (0.5 + importance)
       return Math.exp(-days / tau)
@@ -121,13 +125,14 @@ export default {
     /** 把一组记忆合并成一条。返回 true = 真压掉了一组。 */
     async function mergeGroup(rows, cfg) {
       rows = rows.filter((m) => !mapProtected(m.id))
-      if (rows.length < 2) return false
+      if (rows.length < 2 || groupsRemaining <= 0) return false
+      groupsRemaining -= 1
       const total = rows.reduce((n, m) => n + String(m.text || '').length, 0)
       const ratio = Math.max(0.4, Math.min(0.95, numOr(cfg.ratio, 0.75)))
       const target = Math.max(30, Math.min(200, Math.round(total * ratio)))
       const text = rows.map((m, i) => `${i + 1}. ${m.text}`).join('\n')
       const who = rows[0].aboutName ? `这些事都是关于「${rows[0].aboutName}」的，` : ''
-      const system = `你在替一个叫「大肥鱼」的角色压缩记忆。${who}把下面几条记忆合并成一段，不超过 ${target} 个字。只保留事实、约定、关系、明确的喜好和经历；丢掉细节、语气、重复和当时的情绪。主语必须保持原文里的人名，绝对不要替换成「大肥鱼」，也不要把自己写进去。不要编造，不要加评论，不要用列表。直接输出合并后的那一段。`
+      const system = `你在替一个叫「大肥鱼」的角色压缩记忆。${who}把下面几条记忆合并成一段，不超过 ${target} 个字。只保留事实、约定、关系和明确的经历；丢掉细节、语气、重复和情绪。严禁把「大肥鱼/我」和「主人」混淆或张冠李戴，不要把互不相干的几件事揉成一件事的主语。主语必须保持原文里的人名，不要编造，不要加评论，不要用列表。直接输出合并后的那一段。`
 
       let out = ''
       try {
@@ -167,6 +172,10 @@ export default {
         tags: ['压缩', `gen:${gen + 1}`],
       })
       const newId = added && (added.id || added.updated)
+      if (!newId) {
+        api.log.warn('新记忆未成功写入，保留这一组旧记忆')
+        return false
+      }
       let removed = 0
       for (const m of rows) {
         if (newId && m.id === newId) continue
@@ -191,10 +200,19 @@ export default {
       while (guard++ < 60) {
         items = liveItems()
         if (!items || items.length <= target) break
+        const sourceKey = (src) => (String(src || '').startsWith('digest:') ? 'digest' : String(src || ''))
         const list = items.slice().filter((m) => !mapProtected(m.id)).sort((a, b) => (Number(a.importance) || 0.5) - (Number(b.importance) || 0.5) || (a.at || 0) - (b.at || 0))
-        const take = Math.min(batch, list.length, items.length - target + 1)
+        const buckets = new Map()
+        for (const m of list) {
+          const bk = sourceKey(m.source) + '|' + String(m.chatId || '') + '|' + (m.about || m.aboutName || '')
+          if (!buckets.has(bk)) buckets.set(bk, [])
+          buckets.get(bk).push(m)
+        }
+        const grp = [...buckets.values()].find((b) => b.length >= 2)
+        if (!grp) break
+        const take = Math.min(batch, grp.length, items.length - target + 1)
         if (take < 2) break
-        if (!(await mergeGroup(list.slice(0, take), cfg))) break
+        if (!(await mergeGroup(grp.slice(0, take), cfg))) break
         merged++
       }
       return { ok: true, merged, count: (liveItems() || []).length }
@@ -204,7 +222,8 @@ export default {
     async function compressByAge(cfg) {
       const items = liveItems()
       if (!items) return { ok: false, merged: 0 }
-      const srcOk = new Set(String(cfg.sources || 'auto,tool').split(',').map((s) => s.trim()).filter(Boolean))
+      const srcOk = new Set(String(cfg.sources || 'auto,tool,event,digest').split(',').map((s) => s.trim()).filter(Boolean))
+      const sourceKey = (src) => (String(src || '').startsWith('digest:') ? 'digest' : String(src || ''))
       const minAge = Math.max(0, numOr(cfg.minAgeHours, 6)) * HOUR
       const maxGen = Math.max(0, numOr(cfg.maxGen, 0))
       const minChars = Math.max(0, numOr(cfg.minChars, 30))
@@ -214,13 +233,13 @@ export default {
 
       const groups = new Map()
       for (const m of items) {
-        if (!srcOk.has(String(m.source || ''))) continue
+        if (!srcOk.has(sourceKey(m.source))) continue
         const gen = genOf(m)
         if (maxGen > 0 && gen >= maxGen) continue
         if (mapProtected(m.id)) continue
         if (now - Number(m.at || 0) < minAge) continue
         if (String(m.text || '').length < minChars) continue
-        const key = (m.about || m.aboutName || '') + '|' + gen
+        const key = sourceKey(m.source) + '|' + String(m.chatId || '') + '|' + (m.about || m.aboutName || '') + '|' + gen
         if (!groups.has(key)) groups.set(key, [])
         groups.get(key).push(m)
       }
@@ -292,9 +311,10 @@ export default {
       if (!force && !cfg.enabled) return { ok: false, message: '没开' }
       if (!memory()) return { ok: false, message: '记忆模块没在跑' }
       busy = true
+      groupsRemaining = Math.max(1, Math.min(6, numOr(cfg.maxGroupsPerRun, 2)))
       try {
         const forced = await shrinkToTarget(cfg)
-        const timed = await compressByAge(cfg)
+        const timed = groupsRemaining > 0 ? await compressByAge(cfg) : { merged: 0 }
         const f = forgetPass(cfg)
         const count = (liveItems() || []).length
         const st = readState()

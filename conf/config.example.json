@@ -1,6 +1,6 @@
 {
-  "enabled": true,
-  "dryRun": false,
+  "enabled": false,
+  "dryRun": true,
   "setupDone": true,
   "botQQ": "YOUR_BOT_QQ",
   "ownerQQ": "YOUR_QQ",
@@ -308,10 +308,10 @@
     "idleMinutes": 40,
     "minIntervalMinutes": 60,
     "maxIntervalMinutes": 180,
-    "maxPerDay": 4,
+    "maxPerDay": 2,
     "nudge": true,
-    "awakeFrom": 8,
-    "awakeTo": 23
+    "awakeFrom": 9,
+    "awakeTo": 24
   },
   "mood": {
     "enabled": true,
@@ -487,10 +487,16 @@
     },
     "panel": {},
     "purpose": {
-      "enabled": true,
+      "enabled": false,
       "initialDelayMinutes": 5,
       "minMaterials": 2,
-      "maxCandidates": 6
+      "maxCandidates": 6,
+      "awakeFrom": 9,
+      "awakeTo": 24,
+      "maxPerDay": 2,
+      "minIntervalMinutes": 240,
+      "maxIntervalMinutes": 420,
+      "pacing": "default"
     },
     "link-reader": {
       "enabled": true
@@ -563,6 +569,30 @@
       "enabled": true,
       "injectLimit": 3,
       "maxChars": 220
+    },
+    "town-notify": {
+      "enabled": false,
+      "minIntervalMinutes": 45,
+      "notableMinMinutes": 15,
+      "maxPerDay": 12
+    },
+    "memory-hybrid": {
+      "enabled": true,
+      "useEmbedding": false,
+      "embedOtherPrivate": false
+    },
+    "fact-cards": {
+      "enabled": true,
+      "syncHours": 6
+    },
+    "memory-health": {
+      "enabled": true,
+      "alertOwner": false
+    },
+    "room": {
+      "contextRoom": true,
+      "followBody": true,
+      "enabled": true
     }
   },
   "bridge": {

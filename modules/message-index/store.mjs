@@ -508,6 +508,21 @@ export function openStore(dbPath) {
     fixMode(dbPath)
   }
 
+  function recentByChat(chatId, limit = 40) {
+    const cid = String(chatId || '').trim()
+    if (!cid) return []
+    const n = Math.max(1, Math.min(200, Number(limit) || 40))
+    const rows = db
+      .prepare('SELECT id, role, at, text FROM messages WHERE chatId = ? ORDER BY at DESC LIMIT ?')
+      .all(cid, n)
+    return rows.reverse().map((r) => ({
+      id: r.id,
+      role: String(r.role || ''),
+      at: Number(r.at) || 0,
+      text: String(r.text || ''),
+    }))
+  }
+
   function close() {
     try {
       db.close()
@@ -515,5 +530,5 @@ export function openStore(dbPath) {
     fixMode(dbPath)
   }
 
-  return { state, indexAll, search, reset, close, dbPath }
+  return { state, indexAll, search, recentByChat, reset, close, dbPath }
 }

@@ -72,15 +72,16 @@ export function createMood({ getConfig, dsh }) {
     const s = load()
     return Math.round(decayed(s.value, s.at, getConfig().mood.halfLifeHours))
   }
-  /** 推一下心情（d 可正可负），记下原因。 */
-  function nudge(d, reason) {
+  /** 推一下心情（d 可正可负），记下原因和来源会话。 */
+  function nudge(d, reason, chatId = '') {
     if (!getConfig().mood.enabled || !d) return
     const s = load()
     const before = current()
     s.value = Math.max(5, Math.min(100, before + d))
     s.at = Date.now()
     s.reason = reason
-    s.history = [{ at: Date.now(), from: before, to: Math.round(s.value), reason }, ...(s.history || [])].slice(0, 20)
+    s.chatId = chatId || ''
+    s.history = [{ at: Date.now(), from: before, to: Math.round(s.value), reason, ...(chatId ? { chatId } : {}) }, ...(s.history || [])].slice(0, 20)
     save(s)
   }
   return {
@@ -93,12 +94,13 @@ export function createMood({ getConfig, dsh }) {
      * 聊天里的一句话。direct = 是对她说的（私聊、@她、叫她）；owner = 主人说的。
      * 不是对她说的群聊只算三成，主人的话算 1.5 倍。
      */
-    observe(text, who, { direct = true, owner = false } = {}) {
+    observe(text, who, { direct = true, owner = false, chatId = '' } = {}) {
       if (getConfig().mood.judge && dsh) return // 开了模型判断就不用关键词
       const d0 = scoreText(text)
       if (!d0) return
-      const d = Math.round(d0 * (direct ? 1 : 0.3) * (owner ? 1.5 : 1))
-      nudge(d, `${who || '有人'}说「${String(text).slice(0, 20)}」`)
+      let d = Math.round(d0 * (direct ? 1 : 0.3) * (owner ? 1.5 : 1))
+      if (d < 0 && /(?:闭嘴|不要说话|别说话)/.test(String(text || ''))) d = Math.max(-4, d)
+      nudge(d, `${who || '有人'}说「${String(text).slice(0, 20)}」`, chatId)
     },
     /**
      * 模型判心情（可选）：一轮聊完，看「对方说的 + 她回的」判断心情往哪走。没把握的（confidence < 0.6）不算。
@@ -126,14 +128,17 @@ export function createMood({ getConfig, dsh }) {
       }
     },
     /** 给每一轮的上下文：心情明显偏离平常时，告诉她现在的状态和该怎么说话。 */
-    contextLine() {
+    contextLine(chat) {
       if (!getConfig().mood.enabled) return ''
       const s = load()
       const v = current()
       const label = moodLabel(v)
       const style = MOOD_STYLE[label]
       if (!style) return ''
-      return `（你现在${label}${s.reason ? '，因为' + s.reason : ''}。这会自然地影响你说话：${style}。不用说出来自己心情如何。）`
+      const fromGroupInOwnerPrivate = chat?.kind === 'private' && String(s.chatId || '').startsWith('group:')
+      if (fromGroupInOwnerPrivate && v >= 45) return ''
+      const reason = fromGroupInOwnerPrivate ? '' : s.reason
+      return `（你现在${label}${reason ? '，因为' + reason : ''}。这会自然地影响你说话：${style}。不用说出来自己心情如何。）`
     },
   }
 }
@@ -173,14 +178,21 @@ export function createSpeakUp({ getConfig, hub, log, isMuted }) {
     const prompt = nudge
       ? `【系统提醒，不是${owner}说的话】你刚才跟${owner}说「${String(hub.lastBotToOwner?.text || '').slice(-60)}」，${owner}已经 ${idle} 分钟没回了。可以轻轻追一句（比如「人呢」「睡着啦？」，或者换个话题），别催、别抱怨；觉得${owner}在忙就只回 [沉默]。`
       : `【系统提醒，不是${owner}说的话】你已经 ${idle > 600 ? '很久' : idle + ' 分钟'}没和${owner}私聊了，想主动找${owner}说点什么。这次的由头可以是：${angle}。用你自己的口气，一两句就好，别用模板、别解释为什么来找；实在不想说就只回 [沉默]。`
-    log.info(`主动搭话（${reason}）`)
-    await hub.pushToSession({ chatId: `private:${cfg.ownerQQ}`, kind: 'private', userId: cfg.ownerQQ, nickname: owner }, [{ type: 'text', text: prompt }], '')
+    const lease = hub.tryStartProactive('speakup', { manual: reason === '手动' })
+    if (!lease) return { ok: false, message: '正在休息、静默或忙碌，未发送' }
+    let ack
+    try {
+      const text = await hub.runSystemTurn('speakup', 'QQ · 主动搭话', prompt, { noTools: true, timeoutMs: 120000 })
+      if (!lease.allowed() || (!getConfig().speakUp.enabled && reason !== '手动')) return { ok: false, message: '已暂停主动发送' }
+      ack = await hub.deliver('private:' + cfg.ownerQQ, text, { proactive: lease, own: true, userText: '【系统提醒】主动搭话' })
+      return { ok: ack?.status === 'sent', message: ack?.status === 'sent' ? 'QQ 网关已接收' : '本轮没有完整投递' }
+    } finally { lease.release(ack?.sent > 0) }
   }
 
   async function tick() {
     const cfg = getConfig()
     const c = cfg.speakUp
-    if (!cfg.enabled || !c.enabled) return
+    if (!cfg.enabled || !c.enabled || cfg.dryRun || hub.isProactiveQuiet()) return
     if (isMuted?.(`private:${cfg.ownerQQ}`)) return // 主人在私聊里让她闭嘴了
     const s = load()
     const today = new Date().toDateString()
@@ -199,11 +211,10 @@ export function createSpeakUp({ getConfig, hub, log, isMuted }) {
       return
     }
     if (awake && idleOk && s.count < c.maxPerDay && Date.now() >= s.nextAt) {
-      s.count++
-      s.last = Date.now()
+      const result = await fire()
+      if (result?.ok) { s.count++; s.last = Date.now() }
       schedule(s, c)
       save(s)
-      await fire()
       return
     }
     save(s)

@@ -50,6 +50,7 @@ export function parseReply(text) {
       replyTo = ''
     }
   }
+  const hasBubbleSep = raw.includes('|||')
   for (const bubble of raw.split('|||')) {
     const part = bubble.trim()
     if (!part) continue
@@ -59,7 +60,7 @@ export function parseReply(text) {
     let m
     while ((m = re.exec(part)) !== null) {
       let from = items.length
-      pushText(items, part.slice(last, m.index))
+      pushText(items, part.slice(last, m.index), !hasBubbleSep)
       attach(from)
       from = items.length
       if (m[0].startsWith('<poke')) {
@@ -79,7 +80,7 @@ export function parseReply(text) {
       last = re.lastIndex
     }
     const from = items.length
-    pushText(items, part.slice(last))
+    pushText(items, part.slice(last), !hasBubbleSep)
     attach(from)
   }
   // 一轮最多引用一次，多的去掉（大多数时候正常发就好）
@@ -113,24 +114,26 @@ function capBubbles(items) {
 
 /**
  * 一段文字拆成几条气泡：真人打字是一行一条发出去的。
- * 有代码块、或者是长篇内容（比如帮主人查东西的结果）就整段发，不拆。
+ * 显式使用 ||| 分隔时不再按换行二次炸泡；
+ * 未用 ||| 时，仅在不超过 3 行且每行 <= 48 字、非列表/代码块时按行拆分，避免长段思考被炸成碎片气泡。
  */
-export function splitLines(text) {
+export function splitLines(text, allowSplit = true) {
   const t = String(text || '').trim()
   if (!t) return []
-  if (t.includes('```') || t.length > 240) return [t]
+  if (!allowSplit || t.includes('```') || t.length > 240) return [t]
   const lines = t.split(/\n+/).map((s) => s.trim()).filter(Boolean)
   if (lines.length <= 1) return lines
   // 像列表 / 步骤的多行内容（一大半以数字或符号开头）也整段发
   const listy = lines.filter((l) => /^(\d+[.、)]|[-*•·])/.test(l)).length
   if (listy >= Math.ceil(lines.length / 2)) return [t]
-  return lines
+  if (lines.length <= 3 && lines.every((l) => l.length <= 48)) return lines
+  return [t]
 }
 
-function pushText(items, s) {
+function pushText(items, s, allowSplit = true) {
   const t = stripMarkdown(String(s || '').replace(/<\/?reply[^>]*>/g, '')) // 写坏的引用标签直接去掉
   if (!t || isSilence(t)) return
-  for (const line of splitLines(t)) if (!isSilence(line)) items.push({ kind: 'text', value: line })
+  for (const line of splitLines(t, allowSplit)) if (!isSilence(line)) items.push({ kind: 'text', value: line })
 }
 
 /** 对方是不是明确要她发语音（「用语音说」「发个语音」「语音回我」……）。 */

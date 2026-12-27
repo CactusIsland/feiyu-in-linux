@@ -19,7 +19,7 @@ const MODULE_ID = 'message-index'
 const DB_PATH = join(DSH, 'plugins-data', 'aurabot', 'modules-data', MODULE_ID, 'messages.db')
 const SESSIONS_DIR = join(DSH, 'sessions')
 const INSPECT_URL = 'http://127.0.0.1:5043/aurabot/api/ext/self-inspect/sessions'
-const LOCAL_IPS = new Set(['127.0.0.1', '::1', '127.0.0.1'])
+const LOCAL_IPS = new Set(['127.0.0.1', '::1'])
 const DEFAULT_DAYS = 90
 const MAX_LIMIT = 10
 
@@ -44,9 +44,9 @@ function clampInt(value, min, max, fallback) {
 export default {
   id: MODULE_ID,
   name: '消息索引',
-  version: '1.0.0',
+  version: '1.0.1',
   api: 1,
-  description: '把历史聊天记录索引进 SQLite（FTS5 中文分词），按权限检索，不再每次全量解压会话',
+  description: '把历史聊天记录索引进 SQLite（FTS5 中文分词），供 memory_search / cue-recall / world 毫秒检索',
   defaults: { days: DEFAULT_DAYS },
   settings: [
     {
@@ -173,56 +173,8 @@ export default {
       return indexJob
     }
 
-    // ── 工具：message_search ────────────────────────────────────────────────
-    api.tool((where) => {
-      const chat = where?.chat || {}
-      const kind = chatKind(chat)
-      if (!kind || kind === 'system') return []
-      const scope = scopeOf(where)
-      // null = 全库（主人私聊）；空数组 = 没有任何范围
-      if (Array.isArray(scope.chatIds) && !scope.chatIds.length) return []
-
-      return api.defineTool({
-        name: 'message_search',
-        description:
-          '翻历史聊天记录：查以前谁说过什么、之前聊到过什么、谁提过某个东西。' +
-          '返回时间、谁说的、摘要。权限按当前会话：群里只能查本群，别人私聊只能查那个私聊，主人私聊可以查全部。',
-        properties: {
-          query: { type: 'string', description: '要搜的词或短句，比如「白米饭」「新服务器」' },
-          days: { type: 'number', description: '往前查多少天，默认 90' },
-          limit: { type: 'number', description: '最多几条，默认 5，最多 10' },
-        },
-        required: ['query'],
-        execute: async (args = {}) => {
-          const query = toStr(args.query).trim()
-          if (!query) return { ok: false, message: '要搜什么？给个词或短句。' }
-          const days = clampInt(args.days, 1, 3650, daysSetting())
-          const limit = clampInt(args.limit, 1, MAX_LIMIT, 5)
-          try {
-            const result = getStore().search({ q: query, days, chatIds: scope.chatIds, limit })
-            const owner = ownerQQ()
-            if (!result.rows.length) {
-              return { ok: true, message: `没找到「${query}」相关的历史消息（最近 ${days} 天，${scope.label}）。` }
-            }
-            const lines = [`找到 ${result.rows.length} 条（${result.tookMs} 毫秒，${scope.label}）：`]
-            result.rows.forEach((row, i) => {
-              const tag = scope.chatIds === null ? ` ${chatTag(row.chatId)}` : ''
-              lines.push(`${i + 1}. ${fmtTime(row.at)}${tag} ${whoOf(row, owner)}：${row.snippet}`)
-            })
-            return { ok: true, message: lines.join('\n') }
-          } catch (error) {
-            api.log.warn(`[message-index] 搜索失败：${toStr(error?.message || error).slice(0, 200)}`)
-            return { ok: false, message: '索引库暂时打不开，等会儿再试。' }
-          }
-        },
-      })
-    })
-
-    // 让她知道有这个本事
-    api.rule(
-      () =>
-        '想不起以前聊过什么、需要翻旧消息时，用 message_search 查历史记录；它只返回当前聊天能看的部分（群里只有本群，私聊只有这个私聊）。',
-    )
+    // 统一由 memory_search 暴露工具，这里仅保留底层索引服务与规则
+    // memory_search 规则统一收口到 memory-hybrid
 
     // ── 路由 ───────────────────────────────────────────────────────────────
     api.route('/state', async () => {
@@ -315,6 +267,7 @@ export default {
     return {
       state: () => getStore().state(),
       search: (opts) => getStore().search(opts),
+      recentByChat: (chatId, limit) => getStore().recentByChat(chatId, limit),
       indexNow,
     }
   },

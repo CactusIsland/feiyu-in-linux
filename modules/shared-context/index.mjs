@@ -15,9 +15,10 @@ const LINE_CHARS = 42
 export default {
   id: 'shared-context',
   name: '共享上下文',
-  version: '1.0.0',
+  version: '1.0.1',
   api: 1,
-  description: '跨聊天的近期上下文：任何聊天都能看到别处刚聊了什么（存盘，重置不丢）',
+  description: '跨聊天的近期上下文：任何聊天都能看到别处刚聊了什么（严格受字符预算控制）',
+  defaults: { maxChars: 420 },
 
   setup(api) {
     const file = () => join(api.dataDir(), 'recent.json')
@@ -61,7 +62,18 @@ export default {
         return false
       }).slice(-DIGEST_LINES)
       if (!rows.length) return ''
-      return '【最近别处聊到的】\n' + rows.map((x) => `${x.label}：${x.text}`).join('\n')
+      const fallbackMax = Math.max(120, Number(api.settings?.()?.maxChars) || 420)
+      const cap = api.use?.('budget-guard')?.contextCap?.('shared', fallbackMax) ?? fallbackMax
+      const header = '【最近别处聊到的】\n'
+      let used = header.length
+      const kept = []
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const line = `${rows[i].label}：${rows[i].text}`
+        if (kept.length > 0 && used + line.length + 1 > cap) break
+        kept.unshift(line)
+        used += line.length + 1
+      }
+      return header + kept.join('\n')
     }
 
     api.context(({ chat }) => {

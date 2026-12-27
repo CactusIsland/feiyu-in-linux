@@ -13,9 +13,9 @@
 export default {
   id: 'memory-scope',
   name: '记忆作用域',
-  version: '1.0.0',
+  version: '1.1.0',
   api: 1,
-  description: '群聊/别人私聊只召回本聊天的记忆，挡住内置全库召回串隐私',
+  description: '群聊/别人私聊只召回本聊天的记忆并按实际注入记命中与冷却，挡住内置全库召回串隐私',
 
   defaults: {
     enabled: true,
@@ -40,6 +40,7 @@ export default {
       if (String(it.chatId || '') === String(chat.chatId || '')) return true
       // 她自己的公开经历（唱歌、空间互动、画画……）可以说；日记/私聊记忆不往外带
       if (String(it.source || '') === 'event' && String(it.chatId || '') === '') return true
+      if (String(it.source || '') === 'import' && String(it.chatId || '') === '') return true
       return false
     }
 
@@ -58,8 +59,14 @@ export default {
         about: chat.kind === 'private' ? chat.userId : undefined,
         limit: 20,
       })
-      const picked = hits.filter((h) => allowed(h.it, chat)).slice(0, Math.max(1, Number(cfg.maxItems) || 4))
+      const picked = hits
+        .filter((h) => allowed(h.it, chat))
+        .filter((h) => !mem.isCooling?.(chat.chatId, h.it, q))
+        .slice(0, Math.max(1, Number(cfg.maxItems) || 4))
       if (!picked.length) return ''
+      const pickedIds = picked.map((h) => h.it.id)
+      try { mem.markHits?.(pickedIds) } catch {}
+      try { if (chat.chatId) mem.recordCooldown?.(chat.chatId, pickedIds) } catch {}
       let body = picked.map((h) => memoryLine(h.it)).join('；')
       const maxChars = Math.max(100, Number(cfg.maxChars) || 300)
       if (body.length > maxChars) body = body.slice(0, maxChars) + '…'

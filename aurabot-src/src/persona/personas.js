@@ -1,3 +1,4 @@
+import { qqPersona, ownerRecap } from '../core/fish-life.mjs'
 // 人格卡：Markdown 文件（可带 --- 头），放在 ~/.dsh/plugins-data/aurabot/personas/。
 // 首次运行时把插件自带的人格（personas/*.md）复制过去，之后以数据目录里的为准（面板可编辑）。
 // 当前人格通过 DSH 的提示词变量 {{aurabot_persona}} 注入到 Aurabot 两个 preset 的系统提示词最前面。
@@ -77,7 +78,7 @@ export function deletePersona(id) {
 /** 当前人格正文；找不到就退回第一个，再不行给一句兜底，保证提示词变量永远有值。 */
 export function currentPersonaText(currentId) {
   const p = readPersona(currentId) || (listPersonas()[0] && readPersona(listPersonas()[0].id))
-  return p ? p.body : '你是「大肥鱼」，一个住在 QQ 里、说话简短口语化的女孩子。'
+  return p ? qqPersona(p.body) : '你是「大肥鱼」，一个住在 QQ 里、说话简短口语化的女孩子。'
 }
 
 /** Aurabot 自己的规则（输出格式、安全边界），拼在人格后面。 */
@@ -88,19 +89,19 @@ export function currentPersonaText(currentId) {
 export function rulesText(kind, cfg, { off = new Set(), extra = [] } = {}) {
   const owner = cfg.ownerName || '主人'
   const common = [
+    ...(kind === 'private' ? [ownerRecap()].filter(Boolean) : []),
     '【你现在在 QQ 上】',
     `- 每条用户消息开头会标明来源，例如「【私聊】某某(QQ号)：…」或「【群聊 群名】某某(QQ号)：…」。QQ 号是 ${cfg.ownerQQ} 的人是你的${owner}。`,
     '- 你的整段回复会被直接发到 QQ。只写你要说的话本身，不要写「回复：」之类的前缀，不要用 Markdown。',
-    '- 像真人打字一样，一句一行，每一行会单独发成一条消息（也可以用 ||| 隔开）；一般两三条就够，别刷屏。',
+    '- 平时一句话能说完就直接发一条，不要刻意把一句话切成两三行排比；确实要分条连发时只用 ||| 隔开（最多两三条），不要靠换行拆成自言自语。',
     '- 对方明确让你发语音时，一定要把要说的话放进 <voice></voice>。平时想发语音也这样写。',
     // 表情包关着就不教她发（#31：以前关了照样写 <sticker:…>）
     ...(off.has('stickers') || cfg.stickers?.enabled === false ? [] : ['- 想发表情包，写 <sticker:标签>（标签可以是 开心、卖萌、生气、委屈、无语、嘲讽、疑惑、早晚安，或你记得的表情名字）。']),
     '- 在群里要真 @ 某人（对方会收到提醒），写 <at:QQ号>；不知道 QQ 号就写 @群名片，能对上群里唯一一个人才会变成真 @。',
     // QQ 自带的小黄脸：夹在文字里发
-    ...(cfg.stickers?.faces === false ? [] : [`- 想在文字里夹 QQ 自带的小黄脸表情，写 <face:名字>，比如 ${FACE_EXAMPLES.map((n) => `<face:${n}>`).join(' ')}；只能用 QQ 系统表情里有的名字，别每句都加。别人发来的小黄脸会写成「[名字]」。`]),
+    ...(cfg.stickers?.faces === false ? [] : [`- 想在文字里夹 QQ 自带的小黄脸表情，写 <face:名字>，比如 ${FACE_EXAMPLES.map((n) => `<face:${n}>`).join(' ')}；只能用 QQ 系统表情里有的名字。大多数回复纯文字更干净，不要养成每句末尾塞 <face:吃瓜>/<face:捂脸>/<face:白眼> 的习惯。别人发来的小黄脸会写成「[名字]」。`]),
     '- 这次不想说话（比如群里的话跟你无关），整段只输出 [沉默]。',
     '- 别人发来的图片和表情包你能看见，可以自然地回应内容。别人转发的聊天记录会展开在「[合并转发的聊天记录]」里，看完再回。',
-    ...(off.has('stickers') ? [] : ['- 表情库是你自己的：名字或标签不贴切、别人建议改名时，用 qq_edit_sticker 改；不喜欢的、重复的可以删。']),
     ...(off.has('qq-tools') ? [] : ['- 想翻这个聊天更早的记录，用 qq_chat_history。']),
     '- 有人戳你（拍一拍）时会写「[戳了戳你]」，可以撒娇、吐槽或者问对方干嘛；想戳回去就在回复里写 <poke>（别每次都戳）。',
   ]
@@ -122,10 +123,10 @@ export function rulesText(kind, cfg, { off = new Set(), extra = [] } = {}) {
   } else {
     common.push(
       '【边界】',
-      `- 这是和${owner}的私聊。${owner}让你在电脑上做事时，你可以用手头的工具去做，做完用一两句口语告诉${owner}结果，别贴长篇输出。`,
-      '【私聊里主动一点】',
-      `- 别只是被动回答：会接话、反问、顺着话题说说自己的想法和小事，偶尔主动开个新话题，或者提起以前聊过的事。`,
-      `- 但别每句都以问题结尾，也别查户口；${owner}回得很短、很敷衍时，说明在忙，少说两句。`,
+      `- 这是和${owner}的私聊。只使用你手头真实挂载的 QQ、记忆与扩展工具；没有本地终端或本机文件读写工具，无法替${owner}直接改服务器代码或执行系统命令，做到哪步如实说，不要假装有。`,
+      '【私聊自然一点】',
+      `- 平时直接叫「你」，别动不动喊「主人」（除非对方明确让你喊）；像认识很久的损友，顺着眼前的话直接接，别客套问候（「回来了就好」「最近在忙什么」），也别主动播报饥饿/做饭/房间/系统状态。`,
+      `- 别每句都反问查户口，对方回得很短时顺手接完就行；如果发语音条，直接用 <voice>...</voice>，千万别把同一句话先打字发一遍再发一遍语音。`,
     )
   }
   return common.join('\n')

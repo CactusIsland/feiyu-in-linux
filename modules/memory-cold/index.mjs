@@ -1,10 +1,9 @@
 // 冷记忆库 —— 用户模块（Aurabot 扩展接口 v1）
 //
-// 长期记忆里越来越淡的事，不要直接删：先冷存一份（原文 + 关于谁 + 来源 + 历史），
-// 再从热记忆库移走。之后只有对方明确提到旧事时，才按线索去冷库找。
-//
-// 同时兜底：内置记忆每天整理时可能直接删掉旧条目；这里每隔 10 分钟对账，
-// 发现热库里少了谁，就从上次快照里补写进冷库，保证“忘了”不等于“没了”。
+// v1.0.1：
+//  - 修复 charVector 单字污染与无阈值 cosine 导致任意查询（如“火星飞船”）都能命中的噪声问题；
+//  - parseCues 剥离“你记得/以前/那个/什么”等回忆虚词，且向量只用 >=2 字二元组/英文词；
+//  - searchStructured 要求至少命中实质词条或明确时空线索，避免误召回无关记录。
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -21,14 +20,24 @@ function whenText(at) {
   return `${d.getFullYear()}-${md}`
 }
 
+const CUE_FILLERS = /(请问|你还记得|你记不记得|还记不记得|记不记得|还记得|你记得|记得吗|记着吗|记着|去年|今年|前年|以前|之前|上次|那次|那天|那年|小时候|第一次|你说过|我说过|我们说过|提过吗|问过吗|聊过|约好|答应过|旧事|往事|当年|老早|很早以前|好久以前|上个月|前阵子|是不是|有没有|叫什么|是什么|在哪儿|在哪里|怎么说|什么的|那个|这个|那件事|那个事|什么)/g
+
+function cleanTopic(text) {
+  return String(text || '')
+    .replace(CUE_FILLERS, ' ')
+    .replace(/[吗呢啊呀吧嘛哇了的么我你他她它？?！!，,。.]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function termsOf(text) {
   const out = new Set()
   const s = String(text || '').toLowerCase().trim()
   if (!s) return []
-  for (const m of s.matchAll(/[a-z0-9_]{2,}|[一-鿿]+/g)) {
+  for (const m of s.matchAll(/[a-z0-9_]{2,}|[\u4e00-\u9fff]+/g)) {
     const w = m[0]
     if (/^[a-z0-9_]+$/.test(w)) { out.add(w); continue }
-    if (w.length === 1) { out.add(w); continue }
+    if (w.length === 1) continue // 单字不作独立检索词，避免全库噪声
     for (let i = 0; i < w.length - 1; i++) out.add(w.slice(i, i + 2))
   }
   return [...out]
@@ -41,7 +50,7 @@ const PLACES = [
   '银川', '西宁', '呼和浩特', '海口', '三亚', '香港', '澳门', '台北', '日本', '东京', '大阪',
 ]
 
-function parseCues(text, people = []) {
+export function parseCues(text, people = []) {
   const q = String(text || '')
   const now = new Date()
   let year = null
@@ -58,20 +67,25 @@ function parseCues(text, people = []) {
   const place = PLACES.find((p) => q.includes(p))
     || ((q.match(/([\u4e00-\u9fa5]{2,6})(?:市|省|区|县|镇|村|街|路|店|馆|山|河|湖|公园|车站|机场)/) || [])[1] || '')
   const person = (people || []).map((x) => String(x)).filter((x) => x && q.includes(x))[0] || ''
-  const terms = termsOf(q).filter((t) => !['去年', '今年', '前年', '以前', '上次', '那次', '记得'].includes(t))
-  return { year, month, place: String(place), person, terms }
+  const topic = cleanTopic(q)
+  const terms = termsOf(topic)
+  return { year, month, place: String(place), person, topic, terms }
 }
 
 function charVector(text) {
   const m = new Map()
   const s = String(text || '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '')
   if (!s) return m
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i]
-    m.set(c, (m.get(c) || 0) + 1)
-    if (i < s.length - 1) {
-      const bg = s.slice(i, i + 2)
-      m.set(bg, (m.get(bg) || 0) + 1)
+  // 只使用英文/数字整词 + 中文双字词（bigram），不再把单字放进向量
+  for (const seg of s.matchAll(/[a-z0-9_]{2,}|[\u4e00-\u9fff]{2,}/g)) {
+    const w = seg[0]
+    if (/^[a-z0-9_]+$/.test(w)) {
+      m.set(w, (m.get(w) || 0) + 1)
+    } else {
+      for (let i = 0; i < w.length - 1; i++) {
+        const bg = w.slice(i, i + 2)
+        m.set(bg, (m.get(bg) || 0) + 1)
+      }
     }
   }
   return m
@@ -92,16 +106,18 @@ function cosine(a, b) {
 export default {
   id: 'memory-cold',
   name: '冷记忆库',
-  version: '1.0.0',
+  version: '1.0.3',
   api: 1,
-  description: '淡出热记忆的事先冷存一份，不再直接删；对方给线索时才按关键词找回',
+  description: '淡出热记忆的事先冷存一份（含 14 天 event 下沉），统一共享 retention，供 memory_search 与 cue-recall 检索',
 
   defaults: {
     enabled: true,
     scanMinutes: 10,
     coldBelow: 0.18,
+    eventColdBelow: 0.55,
     coldAfterDays: 30,
-    sources: 'auto,tool',
+    eventColdAfterDays: 14,
+    sources: 'auto,tool,event,digest',
     maxMovesPerRun: 5,
     maxSearchResults: 5,
     warnRows: 5000,
@@ -137,22 +153,28 @@ export default {
 
     const memory = () => api.use('memory')
     const protectedByMap = (id) => {
-      {
       const mm = api.use('memory-map')
-      if (!mm || typeof mm.isProtected !== 'function') return true   // 模块没开/没注册 → 全保护
+      if (!mm || typeof mm.isProtected !== 'function') return true
       try { return Boolean(mm.isProtected(id)) } catch (error) { return true }
-    }
     }
 
     function retention(m, now) {
       const cfg = api.config().ext?.['memory-compact'] || {}
       const halfLife = Number(cfg.halfLifeDays) || 21
+      const fn = api.lib?.('features/memory.js')?.computeRetention
+      if (typeof fn === 'function') return fn(m, now, { halfLifeDays: halfLife, typeAware: true })
       const last = Math.max(Number(m.at) || 0, Number(m.lastHit) || 0)
       const days = Math.max(0, (now - last) / DAY)
-      const strength = 1 + Math.min(10, Number(m.hitDays) || 0)
+      const isEvent = Boolean(m) && (m.type === 'event' || m.source === 'event') && !m.protected
+      const strength = 1 + Math.min(isEvent ? 2 : 10, Number(m.hitDays) || 0)
       const importance = Math.max(0.05, Math.min(1, Number(m.importance) || 0.5))
       const tau = halfLife * strength * (0.5 + importance)
       return Math.exp(-days / tau)
+    }
+
+    const sourceKey = (src) => {
+      const s = String(src || '')
+      return s.startsWith('digest:') ? 'digest' : s
     }
 
     function snapshot(m) {
@@ -216,28 +238,40 @@ export default {
       let removed = 0
       let moved = 0
 
-      // 1) 先记住现在还在热库里的原文
+      const trackedBefore = Object.keys(state.items).length
+      const allowRemovedSweep = !(trackedBefore >= 20 && live.length < trackedBefore * 0.5)
+      if (!allowRemovedSweep) {
+        api.log.warn(`冷记忆对账跳过 removed 归档：热记忆数量异常骤降（tracked=${trackedBefore} -> live=${live.length}）`)
+      }
+
       for (const m of live) state.items[String(m.id)] = snapshot(m)
 
-      // 2) 上次还在、这次不见了：补写冷库（内置整理直接删也能兜住）
       for (const [id, snap] of Object.entries(state.items)) {
         if (byId.has(id)) continue
-        if (!state.archived[id] && archiveMemory(snap, 'removed')) removed++
+        const src = String(snap?.source || '')
+        if (allowRemovedSweep && !protectedByMap(id) && src !== 'panel' && src !== 'import') {
+          if (!state.archived[id] && archiveMemory(snap, 'removed')) removed++
+        }
         delete state.items[id]
       }
 
-      // 3) 已经很淡的：冷存后从热库移走
       const cfg = api.settings()
-      const srcOk = new Set(String(cfg.sources || 'auto,tool').split(',').map((s) => s.trim()).filter(Boolean))
+      const srcOk = new Set(String(cfg.sources || 'auto,tool,event,digest').split(',').map((s) => s.trim()).filter(Boolean))
       const coldBelow = Math.max(0.03, Math.min(0.6, Number(cfg.coldBelow) || 0.18))
+      const eventColdBelow = Math.max(coldBelow, Math.min(0.85, Number(cfg.eventColdBelow) || 0.55))
       const minAge = Math.max(1, Number(cfg.coldAfterDays) || 30) * DAY
+      const minEventAge = Math.max(1, Number(cfg.eventColdAfterDays) || 14) * DAY
       const maxMoves = Math.max(1, Number(cfg.maxMovesPerRun) || 5)
       const mapReady = Boolean(api.use('memory-map'))
       const candidates = !mapReady ? [] : live
         .filter((m) => !protectedByMap(m.id))
-        .filter((m) => srcOk.has(String(m.source || '')))
-        .filter((m) => now - (Number(m.at) || 0) >= minAge)
-        .filter((m) => retention(m, now) < coldBelow)
+        .filter((m) => srcOk.has(sourceKey(m.source)))
+        .filter((m) => {
+          const isEvent = m.type === 'event' || m.source === 'event'
+          const ageOk = now - (Number(m.at) || 0) >= (isEvent ? minEventAge : minAge)
+          const rOk = retention(m, now) < (isEvent ? eventColdBelow : coldBelow)
+          return ageOk && rOk
+        })
         .sort((a, b) => retention(a, now) - retention(b, now))
         .slice(0, maxMoves)
       for (const m of candidates) {
@@ -279,10 +313,12 @@ export default {
       if (!q) return { items: [], needConfirm: false, candidates: [], cues: {} }
       const cues = parseCues(q, peopleNames())
       const terms = cues.terms
-      if (!terms.length) return { items: [], needConfirm: false, candidates: [], cues }
+      if (!terms.length && !cues.year && !cues.month && !cues.place && !cues.person) {
+        return { items: [], needConfirm: false, candidates: [], cues }
+      }
       const limit = Math.max(1, Math.min(15, Number(o.limit) || api.settings().maxSearchResults || 5))
-      const qVec = charVector(q)
-      const qLower = q.toLowerCase()
+      const topicLower = cues.topic.toLowerCase()
+      const qVec = charVector(cues.topic || q)
       const hits = []
       for (const row of readCold()) {
         const item = row.item || {}
@@ -293,18 +329,24 @@ export default {
         const lower = text.toLowerCase()
         let score = 0
         const matched = { time: false, place: false, person: false, item: false }
-        if (lower.includes(qLower)) score += 8
+        if (topicLower.length >= 2 && lower.includes(topicLower)) score += 8
+        let termHits = 0
         for (const t of terms) {
-          if (lower.includes(t)) score += 1
-          if (String(item.aboutName || '').toLowerCase().includes(t)) score += 2
+          if (lower.includes(t)) { score += 1.5; termHits++ }
+          if (String(item.aboutName || '').toLowerCase().includes(t)) { score += 2; termHits++ }
         }
         if (cues.year && d.getFullYear() === cues.year) { score += 5; matched.time = true }
         if (cues.month && d.getMonth() + 1 === cues.month) { score += 3; matched.time = true }
         if (cues.place && text.includes(cues.place)) { score += 5; matched.place = true }
         if (cues.person && (String(item.aboutName || '').includes(cues.person) || text.includes(cues.person))) { score += 4; matched.person = true }
-        if (terms.some((t) => lower.includes(t))) matched.item = true
-        score += cosine(qVec, charVector(text + ' ' + String(item.aboutName || ''))) * 6
-        if (score <= 0) continue
+        if (termHits > 0) matched.item = true
+
+        const cos = cosine(qVec, charVector(text + ' ' + String(item.aboutName || '')))
+        score += cos * 6
+
+        // 严格过滤无直接语义/线索命中的全库随机重合
+        const hasSignal = matched.item || matched.place || matched.person || matched.time || cos >= 0.25
+        if (!hasSignal || score < 1.5) continue
         hits.push({
           id: row.id,
           text,
@@ -366,45 +408,40 @@ export default {
       }
     }
 
+    const isLocal = (req) => {
+      const raw = String(req?.socket?.remoteAddress || '')
+      const ip = raw.startsWith('::ffff:') ? raw.slice(7) : raw
+      return !ip || ['127.0.0.1', '::1'].includes(ip)
+    }
+
     api.route('/state', async () => ({ ...stats(), settings: api.settings() }))
-    api.route('/scan', async () => scan())
-    api.route('/search', async (req) => ({ ok: true, items: search(String(api.core.http.query(req).q || ''), { limit: Number(api.core.http.query(req).limit) || undefined }) }))
+    api.route('/scan', async (req) => {
+      if (!isLocal(req)) return { ok: false, code: 403, message: '只允许本机调用' }
+      return scan()
+    })
+    api.route('/search', async (req) => {
+      if (!isLocal(req)) return { ok: false, code: 403, message: '只允许本机调用' }
+      return { ok: true, items: search(String(api.core.http.query(req).q || ''), { limit: Number(api.core.http.query(req).limit) || undefined }) }
+    })
     api.route('/structured', async (req) => {
+      if (!isLocal(req)) return { ok: false, code: 403, message: '只允许本机调用' }
       const q = api.core.http.query(req)
       return { ok: true, ...searchStructured(String(q.q || ''), { limit: Number(q.limit) || undefined }) }
     })
     api.route('/cold', async (req) => {
+      if (!isLocal(req)) return { ok: false, code: 403, message: '只允许本机调用' }
       const limit = Math.max(1, Math.min(50, Number(api.core.http.query(req).limit) || 10))
       const rows = readCold().slice(-limit).reverse().map((r) => ({ id: r.id, reason: r.reason, at: r.at, text: r.item?.text || '', about: r.item?.aboutName || '', stage: r.stage }))
       return { ok: true, items: rows }
     })
 
-    api.tool((where) => {
-      if (where.level !== 'full') return []
-      return api.defineTool({
-        name: 'cold_recall',
-        description: '翻冷记忆库：很久以前、已经不常提的事。对方明确提到旧人、旧地、旧事而你想不起细节时用；没找到就说记不清，不要编。',
-        properties: {
-          query: { type: 'string', description: '线索：人名、地点、物品、事件关键词' },
-        },
-        required: ['query'],
-        execute: async ({ query }) => {
-          const hits = search(String(query || ''), { limit: 5 })
-          if (!hits.length) return { ok: true, message: '冷库里没找到相关的事。' }
-          return { ok: true, message: hits.map((h) => `[${h.when}] ${h.about ? '[' + h.about + '] ' : ''}${h.text}`).join('\n') }
-        },
-      })
-    })
-
-    api.rule((kind) => (kind === 'private'
-      ? '很久以前、已经不常提的事放在你的冷记忆库里。对方提到旧事时可以用 cold_recall 找；找不到就直说记不清，不要编。'
-      : ''))
+    // memory_search 规则统一收口到 memory-hybrid
 
     api.every(Math.max(5, Number(api.settings().scanMinutes) || 10) * 60_000, scan, '冷记忆对账')
     api.later(60_000, scan)
     api.on('module/start', (id) => { if (String(id) === 'memory') { try { scan() } catch (error) {} } })
     scan()
-    api.log.info('冷记忆库已挂上（淡出先冷存，内置删除也会对账兜底）')
+    api.log.info('冷记忆库 v1.0.2 已挂上（双字向量严格匹配 + 路由本机权限校验）')
 
     return { archiveMemory, scan, search, searchStructured, stats }
   },

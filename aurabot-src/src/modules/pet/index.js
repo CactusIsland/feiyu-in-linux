@@ -487,6 +487,7 @@ export default {
           messageId: randomBytes(6).toString('hex'),
         }
         if (animName) { message.anim = animName; message.playbackId = playbackId } // P2：可选动画点播字段
+        if (!force && api.core.hub.isProactiveQuiet()) return { ok: false, reason: 'quiet' }
         emit('proactive', message)
         delivered.push({ ...message, at: Date.now() })
         if (delivered.length > 100) delivered.splice(0, delivered.length - 100)
@@ -495,7 +496,9 @@ export default {
       }
       if (!noFallback && s.petFallbackToQQ !== false) {
         try {
-          await api.sendText(ownerChatId(), t)
+          if (api.core.hub.isProactiveQuiet()) return { ok: false, reason: 'quiet' }
+          const ack = await api.sendText(ownerChatId(), t)
+          if (!ack?.message_id) return { ok: false, reason: 'fallback-failed' }
           api.log.info(`桌宠离线，主动发言回落 QQ：${t.slice(0, 40)}`)
           return { ok: true, via: 'qq', fallback: true }
         } catch (error) {

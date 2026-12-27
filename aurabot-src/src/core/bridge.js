@@ -51,17 +51,20 @@ export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, versio
       const why = canSend(t)
       if (why) return { ok: false, message: why }
       if (!String(text || '').trim()) return { ok: false, message: '要说点什么' }
-      await hub.deliver(t, String(text))
-      const cfg = getConfig()
-      return { ok: true, message: !cfg.enabled ? '总开关关着，没真发' : cfg.dryRun ? '试运行，只进了日志' : '发出去了' }
+      const r = await hub.deliver(t, String(text), { proactive: true })
+      return { ok: r?.status === 'sent', status: r?.status, message: r?.status === 'sent' ? 'QQ 网关已接收' : r?.sent ? '仅部分内容获回执' : '未发送或未获回执' }
     },
     /** 让她自己想一想再说（走她的人格和记忆）。to 填了就把她的回答发过去。 */
     think: async ({ prompt, to } = {}) => {
       if (!String(prompt || '').trim()) return { ok: false, message: 'prompt 不能空' }
+      if (to && hub.isProactiveQuiet()) return { ok: false, status: 'skipped', message: '休息中，未发送' }
       if (to) { const why = canSend(to); if (why) return { ok: false, message: why } }
       const reply = await hub.runSystemTurn('bridge', '联动', `【系统提醒·来自联动接口】${prompt}\n（只写你要说的话。不想说就输出 [沉默]）`)
       const text = String(reply || '').trim()
-      if (to && text && text !== '[沉默]') await hub.deliver(String(to), text)
+      if (to) {
+        const r = text && text !== '[沉默]' ? await hub.deliver(String(to), text, { proactive: true }) : null
+        return { ok: r?.status === 'sent', status: r?.status || 'skipped', reply: text }
+      }
       return { ok: true, reply: text }
     },
     /** 调某个模块导出的函数：call('memory', 'recall', '香菜')。模块导出了什么看面板「扩展」和 API.md。 */

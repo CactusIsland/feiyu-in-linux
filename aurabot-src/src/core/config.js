@@ -6,6 +6,9 @@ import { LEVELS, PROFILE_PERM_KEYS, PROFILE_PERM_LEVELS, profilePermDefault } fr
 import { normalizeChatModels } from '../chat/chat-model.js'
 import { DIARY_AUDIENCES } from '../features/qzone-audience.js'
 
+// toolAllowOwner 只认这些只读工具：防止有人把 bash / write / edit 写进放行名单，等于把工具闸拆了
+export const OWNER_READONLY_TOOLS = ['read', 'read_image', 'glob', 'grep']
+
 export const DEFAULTS = {
   enabled: false, // 总开关：关着一句都不发
   dryRun: true, // 试运行：只记日志不真发
@@ -23,7 +26,12 @@ export const DEFAULTS = {
   workspaceDir: '', // QQ 会话放在哪个文件夹（DSH 里的「Aurabot · QQ」工作区）；留空 = 默认（用户目录下 Aurabot\\qq-chats）
   // 发文件（#52）：默认开但限制很多——她只能把 QQ 工作区（workspaceDir）和 dirs 里列的目录中的文件当文件发出去；
   // 单个文件有大小上限；只有主人私聊里能触发（可以发给白名单里的人和群）。日志里会记下发了什么。
-  files: { enabled: true, maxMB: 50, dirs: [] },
+  files: { enabled: true, maxMB: 50, dirs: [], autoFetch: true, fetchMaxMB: 50 },
+  // 工具闸：toolDeny 里的工具在**所有** QQ 会话里都执行不了（群聊、别人私聊、主人私聊一视同仁）。
+  // toolAllowOwner 是「主人私聊（level=full）里额外放行」的名单——名单里的名字即使也在 toolDeny 中也减掉。
+  // 默认只放行只读的文件类工具；bash / write / edit / working_directory 不在名单里，照样禁。
+  toolDeny: [],
+  toolAllowOwner: ['read', 'read_image', 'glob', 'grep'],
   // 危险命令确认（可选保护，默认关）：她在私聊里执行删根目录/格式化/关机/下载后直接执行等
   // 终端命令前，先发 QQ 私聊问主人，回复「确认」才执行；超时或「取消」就拦下。
   security: { dangerConfirm: false },
@@ -271,6 +279,13 @@ export function normalize(raw) {
   c.files.maxMB = num(c.files.maxMB, 50, 1, 2048)
   c.files.dirs = (Array.isArray(c.files.dirs) ? c.files.dirs : String(c.files.dirs || '').split(/[\n,，;；]+/))
     .map((s) => String(s).trim()).filter((s) => /^([a-zA-Z]:[\\/]|\/)/.test(s)).slice(0, 20)
+  // 收到的文件自动落地（QQ 的 file 段默认只有一行文件名，开了才会真的下载到 <工作区>/inbox/）
+  c.files.autoFetch = bool(c.files.autoFetch, true)
+  c.files.fetchMaxMB = num(c.files.fetchMaxMB, 50, 1, 512)
+  // 工具闸：名字列表，去空去重；放行名单只认只读文件类工具，避免把 bash/write 写进去又变成后门
+  const nameList = (v, cap = 80) => [...new Set((Array.isArray(v) ? v : String(v || '').split(/[\s,，;；]+/)).map((s) => String(s).trim()).filter(Boolean))].slice(0, cap)
+  c.toolDeny = nameList(c.toolDeny)
+  c.toolAllowOwner = nameList(c.toolAllowOwner, 10).filter((n) => OWNER_READONLY_TOOLS.includes(n))
   const g = c.group
   g.wakeWords = (Array.isArray(g.wakeWords) ? g.wakeWords : String(g.wakeWords || '').split(/[\s,，]+/)).map((s) => String(s).trim()).filter(Boolean)
   g.interjectChance = num(g.interjectChance, 0.15, 0, 1)

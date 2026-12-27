@@ -1623,7 +1623,11 @@ h(Card, { title: '群里什么时候必回', desc: '被 @、有人引用回复�
       ]
       const save = (patch) => async () => {
         setBusy(patch.__k || 'save'); delete patch.__k
-        try { const r = await post('/panel/purpose/config', patch); if (!r.ok) toast(r.message || '没成功', 'err'); else { setD(r); toast('保存好了', 'ok') } }
+        try { const r = await post('/panel/purpose/config', patch); if (!r.ok) toast(r.message || '没成功', 'err'); else {
+          setD(r)
+          setAwakeFrom(String(r.purpose.awakeFrom)); setAwakeTo(String(r.purpose.awakeTo)); setMaxN(String(r.purpose.dailyMax))
+          toast('已保存', 'ok')
+        } }
         catch (e) { toast(e.message) } finally { setBusy('') }
       }
       return h(Card, { title: '目的引擎（实验）', desc: '可选的新引擎，默认关：她会自己从聊天和记忆里找「想跟你说的事」——攒素材 → 记观察 → 立目标假设 → 挑一个候选，到点了才来找你。开着的话建议关掉上方「主动搭话」总开关，两套别同时开。' },
@@ -1647,21 +1651,27 @@ h(Card, { title: '群里什么时候必回', desc: '被 @、有人引用回复�
         h(Row, { label: '桌宠离线时回落 QQ' }, h(Switch, { on: p.petFallbackToQQ, onChange: save({ petFallbackToQQ: !p.petFallbackToQQ, __k: 'fb' }) })),
         h(Row, { label: '节奏预设' },
           h(Select, { value: p.pacing, options: PACING_PRESETS, onChange: (v) => save({ pacing: v, __k: 'pacing' })() })),
-        h(Row, { label: '安静时段', hint: '由「醒着时间」推算：' + p.quietStart + ' 到 ' + p.quietEnd + ' 不打扰。醒着时间在上方「主动搭话」卡里改' },
-          h('span', { className: 'ab-muted ab-small' }, '醒着 ' + p.awakeFrom + ' 点到 ' + p.awakeTo + ' 点（安静 ' + p.quietStart + '~' + p.quietEnd + '）')),
+        h(Row, { label: '主动时段', hint: '仅用于目的引擎。按北京时间计算，睡着时暂停，最早 09:00、最晚 23:30' },
+          h('input', { className: 'ab-input sm', type: 'number', min: 0, max: 23, value: awakeFrom, onChange: (e) => setAwakeFrom(e.target.value) }),
+          h('span', null, '点至'),
+          h('input', { className: 'ab-input sm', type: 'number', min: 1, max: 24, value: awakeTo, onChange: (e) => setAwakeTo(e.target.value) }),
+          h('span', null, '点')),
+        h(Row, { label: '实际静默', hint: '节奏预设只调节间隔，不修改上限。修改将在下次排程时生效' },
+          h('span', { className: 'ab-muted ab-small' }, p.quietStart + '–' + p.quietEnd + '，间隔 ' + p.gapMinMinutes + '–' + p.gapMaxMinutes + ' 分钟' + (p.sleeping ? '，正在休息' : ''))),
         h(Row, { label: '每日上限' },
           h('input', { className: 'ab-input sm', type: 'number', min: 0, value: maxN, onChange: (e) => setMaxN(e.target.value) }),
           h('span', { className: 'ab-muted' }, '次/天'),
           h(Btn, { small: true, disabled: busy === 'save', onClick: () => {
             const patch = { __k: 'save' }
+            if (!awakeFrom || !awakeTo || !maxN) return toast('请补全时间和每日上限', 'err')
             const af = Number(awakeFrom); const at = Number(awakeTo)
-            if (Number.isFinite(af) && Number.isFinite(at) && af >= 0 && at <= 24) { patch.awakeFrom = af; patch.awakeTo = at }
+            patch.awakeFrom = af; patch.awakeTo = at
             if (maxN !== '' && Number.isFinite(Number(maxN))) patch.maxPerDay = Number(maxN)
             save(patch)()
           } }, '应用')),
         h('div', { className: 'ab-flex', style: { marginTop: 10 } },
           h(Btn, { small: true, disabled: !p.available || !p.enabled, onClick: async () => { setBusy('preview'); setPreview(null); try { const r = await post('/panel/purpose/preview'); setPreview(r); if (!r.ok) toast(r.message || '没成功', 'err') } catch (e) { toast(e.message) } finally { setBusy('') } } }, busy === 'preview' ? '预览中…' : '预览这一轮（零副作用）'),
-          h(Btn, { small: true, kind: 'primary', disabled: !p.available || !p.enabled, onClick: async () => { setBusy('run'); try { const r = await post('/panel/purpose/run'); toast(r.ok ? '发出去了，去 QQ 看看' : (r.message || '没成功'), r.ok ? 'ok' : 'err') } catch (e) { toast(e.message) } finally { setBusy('') } } }, busy === 'run' ? '在试…' : '立即试一次')),
+          h(Btn, { small: true, kind: 'primary', disabled: !p.available || !p.enabled, onClick: async () => { setBusy('run'); try { const r = await post('/panel/purpose/run'); toast(r.message || '未获得投递回执', r.ok && r.outcome === 'sent' ? 'ok' : 'err') } catch (e) { toast(e.message) } finally { setBusy('') } } }, busy === 'run' ? '在试…' : '立即试一次')),
         preview && preview.ok && preview.result ? h('div', { className: 'ab-note', style: { marginTop: 8 } },
           (() => {
             const r = preview.result
@@ -3215,7 +3225,7 @@ h(Card, { title: '群里什么时候必回', desc: '被 @、有人引用回复�
         // 0. QQ 号
         h('div', null,
           h('p', { className: 'ab-desc' }, '大肥鱼需要一个自己的 QQ 号（机器人号），还要知道谁是她的主人。'),
-          h(Row, { label: '机器人 QQ 号', hint: '强烈建议用小号：非官方 QQ 工具有被限制的风险' }, f.text('botQQ', { placeholder: '例如 123456789' })),
+          h(Row, { label: '机器人 QQ 号', hint: '强烈建议用小号：非官方 QQ 工具有被限制的风险' }, f.text('botQQ', { placeholder: '例如 YOUR_QQ' })),
           h(Row, { label: '你的 QQ 号（主人）', hint: '群管、操作电脑这些只听主人的' }, f.text('ownerQQ', { placeholder: '你的大号' })),
           h(Row, { label: '她怎么称呼你' }, f.text('ownerName', { placeholder: '主人' })),
           draft.botQQ && draft.ownerQQ && draft.botQQ === draft.ownerQQ ? h('div', { className: 'ab-note err' }, '机器人号和主人号不能是同一个。') : null),

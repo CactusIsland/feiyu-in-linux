@@ -40,6 +40,7 @@ export function parseMessageEvent(event, selfId, { faceName } = {}) {
   const images = []
   const stickers = []
   const records = []
+  const files = [] // 文件段（真正的下载在 hub 里做，这里只留原段）
   const forwards = [] // 合并转发的 id
   for (const seg of segmentsOf(event)) {
     const d = seg.data || {}
@@ -77,6 +78,7 @@ export function parseMessageEvent(event, selfId, { faceName } = {}) {
         texts.push('[视频]')
         break
       case 'file':
+        files.push(seg)
         texts.push(`[文件 ${d.name || d.file || ''}]`)
         break
       case 'json':
@@ -114,6 +116,7 @@ export function parseMessageEvent(event, selfId, { faceName } = {}) {
     images,
     stickers,
     records,
+    files,
     forwards,
   }
 }

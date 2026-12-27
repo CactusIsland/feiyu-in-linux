@@ -42,6 +42,16 @@ and remain subject to their own licenses and terms of service.
 
 ## Persona and assets
 
-`personas/dafeiyu.example.md` is a sanitized example. The character name and
+`personas/dafeiyu.md` is a sanitized example. The character name and
 persona are part of this project's configuration; no real account IDs,
 phone numbers, cookies, API keys, chat logs, or memories are included.
+
+## Room and island integration
+
+- The static room scene uses Three.js 0.169.0 (MIT, see tools/home-scene/Three.txt)
+  and Kenney Furniture Kit 2.0 (CC0, see tools/home-scene/Kenney.txt).
+- The room client references the DSH pet pack by PC2005-cloud (CC BY-NC-SA 4.0).
+  Attribution is retained. No avatar videos or private photos are included here.
+  Provide separately licensed local footage to enable animated character playback.
+- The external dsh-fishbowl-town plugin is not redistributed. The optional Linux
+  adapters in conf/scripts target an installation managed by the operator.

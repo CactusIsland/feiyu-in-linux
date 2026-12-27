@@ -283,9 +283,9 @@ function patchFile() {
 export default {
   id: 'memory-orchestrator',
   name: '记忆编排器',
-  version: '1.1.0',
+  version: '1.1.1',
   api: 1,
-  description: '给记忆加类型/置信度/作用域，主人私聊可召回与审计；每 30 分钟自动补齐新记忆字段（只读 memories.json）',
+  description: '给记忆加类型/置信度/作用域，主人私聊提供 memory_audit；每 30 分钟自动补齐新记忆字段（检索已合并至 memory_search）',
 
   defaults: {
     recallLimit: RECALL_DEFAULT,
@@ -297,36 +297,8 @@ export default {
     }
 
     api.tool((where) => {
-      // 只在主人私聊挂工具；群聊、别人私聊、system 一律不给
+      // 只在主人私聊挂审计工具（检索统一由 memory_search 承担）
       if (!where || where.level !== 'full') return []
-      const limitDefault = clampLimit(api.settings().recallLimit)
-
-      const recallTool = api.defineTool({
-        name: 'memory_recall',
-        description: '按关键词从记忆库找回相关记忆，按相关度、类型、置信度排序，带类型/置信度/时间。主人问「你还记得……吗」时用。',
-        properties: {
-          query: { type: 'string', description: '要找什么：关键词、人名、事件都行' },
-          limit: { type: 'integer', description: `最多几条，默认 ${limitDefault}，最多 ${RECALL_MAX}` },
-        },
-        required: ['query'],
-        execute: async ({ query, limit }) => {
-          const q = String(query || '').trim()
-          const n = clampLimit(limit || limitDefault)
-          const hits = recall(q, n)
-          if (!hits.length) {
-            return { ok: true, count: 0, items: [], message: q ? `没找到和「${q}」有关的记忆。` : '记忆库是空的。' }
-          }
-          return {
-            ok: true,
-            count: hits.length,
-            items: hits.map((r) => ({
-              id: r.id, type: r.type, confidence: r.confidence, scope: r.scope,
-              protected: r.protected, updatedAt: r.updatedAt, text: clip(r.text, 240),
-            })),
-            message: `找到 ${hits.length} 条记忆（按相关度排，方括号是 类型|置信度|日期）：\n` + hits.map(line).join('\n'),
-          }
-        },
-      })
 
       const auditTool = api.defineTool({
         name: 'memory_audit',
@@ -347,7 +319,7 @@ export default {
         },
       })
 
-      return [recallTool, auditTool]
+      return [auditTool]
     })
 
     api.route('/state', async () => {

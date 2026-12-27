@@ -26,18 +26,6 @@
               complete: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
           - id: compaction
             name: cordis:group
             group: true
@@ -55,11 +43,14 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
+          # 主人私聊才挂文件工具（read / write / edit / glob / grep）。写类工具仍被 config.toolDeny 拦在
+          # 执行前，只有 toolAllowOwner 里的只读工具会在 level=full 时放行；群聊 / 别人私聊没有这套 preset。
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
             config:
-              fetch: true
-              searchTimeoutMs: 60000
+              sampleOverCapGlobResults: false
     - id: preset-aurabot-private-long
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -77,18 +68,6 @@
               complete: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
           - id: compaction
             name: cordis:group
             group: true
@@ -106,11 +85,12 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
             config:
-              fetch: true
-              searchTimeoutMs: 60000
+              sampleOverCapGlobResults: false
           # 长任务模式：后台跑命令、完成后自动唤醒；以及一次性/周期定时任务
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'

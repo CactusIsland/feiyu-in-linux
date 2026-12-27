@@ -2,7 +2,7 @@
 // 导出 createMemoryStore 的返回值：add / addEvent / recall / list / contextFor / topicScore / consolidate ……
 // 别的模块（空间日记、B 站、翻唱）会往这里记她的经历；记忆模块关着时它们自己跳过。
 
-import { createMemoryStore, memoryLine } from '../../features/memory.js'
+import { createMemoryStore } from '../../features/memory.js'
 import { defineTool, str } from '../../tools/tools.js'
 
 export default {
@@ -28,8 +28,9 @@ export default {
     })
     api.every(60_000, () => memory.tick(), '整理记忆')
 
-    api.tool(({ chat }) => {
+    api.tool(({ chat, level }) => {
       if (!api.config().memory.enabled || chat.kind === 'system') return []
+      if (level !== 'full') return []   // 记忆读写只给主人私聊，群里不挂这两个工具
       const current = chat.chatId
       return [
         defineTool({
@@ -42,16 +43,6 @@ export default {
           },
           required: ['text'],
           execute: async ({ text, about, importance }) => memory.add({ text, aboutName: about || '', about: chat.kind === 'private' ? chat.userId : '', importance: importance ?? 0.5, source: 'tool', chatId: current }),
-        }),
-        defineTool({
-          name: 'recall_memory',
-          description: '翻一翻记忆库：想不起对方以前说过什么、喜欢什么、约过什么时用。query 写关键词或一句话。',
-          properties: { query: str('想找什么') },
-          required: ['query'],
-          execute: async ({ query }) => {
-            const hits = memory.recall(String(query || ''), { about: chat.userId, limit: 8, where: current + '（翻记忆）' })
-            return hits.length ? { ok: true, message: hits.map((h) => memoryLine(h.it)).join('；') } : { ok: true, message: '没想起相关的事' }
-          },
         }),
       ]
     })

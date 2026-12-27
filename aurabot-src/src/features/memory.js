@@ -122,8 +122,43 @@ export function memoryLine(it, now = Date.now()) {
   return `[${whenText(it.at, now)}] ` + (it.aboutName ? `[${it.aboutName}] ` : '') + it.text
 }
 
+/** 清理不可见双向控制符与多余空白。 */
+export function sanitizeMemoryText(text) {
+  return String(text || '')
+    .replace(/[\u2066-\u2069\u200e\u200f\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** 拦截测试句、纯唤醒/查天气指令和瞬时数值状态（手工 panel 除外）。 */
+export function isJunkMemory(text, source = '') {
+  const s = sanitizeMemoryText(text)
+  if (!s) return true
+  if (/^(?:我新增了能力[:：]\s*)?这条是用来验证/.test(s)) return true
+  if (source === 'panel' || source === 'import') return false
+  if (/^(?:主人在.+?说[:：]\s*)?(?:在吗|你好|微信这边通了吗|帮我查一下.*天气)[？?！!。.]*$/.test(s)) return true
+  if (/^(?:上午|下午|现在)?余额(?:只剩|变成|剩)?\s*[\d.]+(?:元|块)?[。.]*$/.test(s)) return true
+  return false
+}
+
 /**
- * 该不该忘掉：每日整理自动提炼出来的、不太重要、已经淡了的（见 retention），忘掉。
+ * 统一艾宾浩斯记忆保留率计算（0~1）：R = e^(-Δt/τ)。
+ * typeAware=true 时，非保护的 event 流水 hitDays 上限封顶为 2，防止琐事因偶然命中永不淡出。
+ */
+export function computeRetention(m, now = Date.now(), { halfLifeDays = 20, typeAware = true } = {}) {
+  const last = Math.max(Number(m?.at) || 0, Number(m?.lastHit) || 0)
+  const days = Math.max(0, (now - last) / 86400_000)
+  const isEvent = Boolean(m) && (m.type === 'event' || m.source === 'event') && !m.protected
+  const capHits = typeAware && isEvent ? 2 : 10
+  const strength = 1 + Math.min(capHits, Math.max(0, Number(m?.hitDays) || 0))
+  const hl = Math.max(0.2, Number(halfLifeDays) || 20)
+  const importance = Math.max(0.05, Math.min(1, Number(m?.importance) || 0.5))
+  const tau = hl * strength * (0.5 + importance)
+  return Math.exp(-days / tau)
+}
+
+/**
+ * 该不该忘掉：每日整理自动提炼出来的、不太重要、已经淡了的（见 computeRetention），忘掉。
  * 她自己记的、你加的、经历和日记不自动忘。
  */
 export function shouldForget(m, now = Date.now()) {
@@ -131,19 +166,14 @@ export function shouldForget(m, now = Date.now()) {
   if (m.invalidAt) return now - m.invalidAt > 180 * 86400_000
   if (m.source !== 'auto') return false
   if ((Number(m.importance) || 0) >= 0.6) return false
-  return retention(m, now) < 0.05
+  return computeRetention(m, now, { halfLifeDays: 20, typeAware: true }) < 0.05
 }
 
 /**
- * 记得多牢（0~1）：R = e^(-Δt/τ)。Δt 是离上次被想起（或记下）过了多久；
- * τ 随「被想起过几天」和重要程度变长——一条普通记忆两个月没碰就淡了，隔几天就聊到一次的能记很久。
+ * 记得多牢（0~1）：R = e^(-Δt/τ)。
  */
 export function retention(m, now = Date.now()) {
-  const last = Math.max(m.at || 0, m.lastHit || 0)
-  const days = Math.max(0, (now - last) / 86400_000)
-  const strength = 1 + Math.min(10, Number(m.hitDays) || 0)
-  const tau = 20 * strength * (0.5 + (Number(m.importance) || 0.5))
-  return Math.exp(-days / tau)
+  return computeRetention(m, now, { halfLifeDays: 20, typeAware: true })
 }
 
 // ---------------- 记忆库 ----------------
@@ -184,8 +214,9 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
   }
 
   function add({ text, about = '', aboutName = '', tags = [], importance = 0.5, source = 'tool', chatId = '' }) {
-    const t = String(text || '').trim().slice(0, 200)
+    const t = sanitizeMemoryText(text).slice(0, 200)
     if (!t) return { ok: false, message: '内容是空的' }
+    if (isJunkMemory(t, source)) return { ok: false, message: '过滤无效或瞬时记忆' }
     const s = load()
     // 去重：很像的就更新旧的（时间、重要程度取新），不重复存
     const dup = s.items.find((m) => !m.invalidAt && similarity(m.text, t) >= 0.6 && (!about || !m.about || m.about === String(about)))
@@ -303,10 +334,67 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     return { ok: true }
   }
 
+  const COOLDOWN_MS = 16 * 3600_000
+  const cooldownFile = () => dataDir('modules-data', 'memory-cooldown', 'cooldown.json')
+  let cooldownCache = null
+  const loadCooldown = () => {
+    if (cooldownCache) return cooldownCache
+    const st = readJson(cooldownFile(), () => ({ version: 1, chats: {} }))
+    st.chats = st.chats && typeof st.chats === 'object' ? st.chats : {}
+    cooldownCache = st
+    return st
+  }
+
+  function explicitKeywordMatch(queryText, item) {
+    const q = String(queryText || '').trim()
+    if (!q || !item) return false
+    const aboutName = sanitizeMemoryText(item.aboutName || '')
+    if (aboutName.length >= 2 && q.includes(aboutName)) return true
+    const qToks = new Set(tokenize(q))
+    if (!qToks.size) return false
+    const iToks = new Set(tokenize(`${item.text || ''} ${(item.tags || []).join(' ')}`))
+    let hits = 0
+    for (const tok of qToks) if (iToks.has(tok)) hits++
+    return hits >= 2
+  }
+
+  function isCooling(chatId, item, queryText = '', now = Date.now()) {
+    const cid = String(chatId || '')
+    if (!cid || !item?.id) return false
+    if (item.protected === true || Number(item.importance) >= 0.85) return false
+    const st = loadCooldown()
+    const lastAt = Number(st.chats[cid]?.[String(item.id)]) || 0
+    if (!lastAt || now - lastAt >= COOLDOWN_MS) return false
+    if (explicitKeywordMatch(queryText, item)) return false
+    return true
+  }
+
+  function recordCooldown(chatId, ids, now = Date.now()) {
+    const cid = String(chatId || '')
+    const list = [...new Set((ids || []).map(String).filter(Boolean))]
+    if (!cid || !list.length) return 0
+    const st = loadCooldown()
+    st.chats[cid] = st.chats[cid] || {}
+    for (const id of list) st.chats[cid][id] = now
+    // 清理 7 天前的旧冷却记录，防止文件膨胀
+    const cutoff = now - 7 * 86400_000
+    for (const [k, map] of Object.entries(st.chats)) {
+      if (!map || typeof map !== 'object') { delete st.chats[k]; continue }
+      for (const [mid, ts] of Object.entries(map)) {
+        if ((Number(ts) || 0) < cutoff) delete map[mid]
+      }
+      if (!Object.keys(map).length) delete st.chats[k]
+    }
+    writeJson(cooldownFile(), st)
+    return list.length
+  }
+
   const recallLog = [] // 最近几次想起了什么（给面板看）
-  function recall(query, { about, limit, where = '', context = '' } = {}) {
+
+  /** 只检索、不改 hitDays / 不写盘，避免被下游过滤掉的条目录入热度。 */
+  function searchOnly(query, { about, limit, where = '', context = '', minScore } = {}) {
     const max = limit ?? getConfig().memory.recallCount
-    const hits = search(index(), query, { about, limit: max })
+    const hits = search(index(), query, { about, limit: max, minScore })
     // 这一句没想起几条（「嗯嗯」「然后呢」）：用上一句再找找，分数打折
     if (context && hits.length < max) {
       const have = new Set(hits.map((h) => h.it.id))
@@ -315,20 +403,35 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
         if (!have.has(h.it.id)) hits.push({ ...h, score: h.score * 0.6, why: [...(h.why || []), '（上一句）'] })
       }
     }
-    recallLog.unshift({ at: Date.now(), where, query: String(query).slice(0, 120), hits: hits.map((h) => ({ id: h.it.id, text: h.it.text, score: Number(h.score.toFixed(2)), why: h.why || [] })) })
-    recallLog.length = Math.min(recallLog.length, 20)
-    if (hits.length) {
-      const s = load()
-      for (const h of hits) {
-        const m = s.items.find((x) => x.id === h.it.id)
-        if (!m) continue
-        // 强度按「被想起过几天」算，同一天想起多次只算一次
-        if (!m.lastHit || new Date(m.lastHit).toDateString() !== new Date().toDateString()) m.hitDays = (m.hitDays || 0) + 1
-        m.hits = (m.hits || 0) + 1
-        m.lastHit = Date.now()
-      }
-      writeJson(file(), s) // 只改命中计数，不动索引
+    if (where) {
+      recallLog.unshift({ at: Date.now(), where, query: String(query).slice(0, 120), hits: hits.map((h) => ({ id: h.it.id, text: h.it.text, score: Number(h.score.toFixed(2)), why: h.why || [] })) })
+      recallLog.length = Math.min(recallLog.length, 20)
     }
+    return hits
+  }
+
+  /** 显式为真正注入/使用到的记忆记命中天数与时间（只在这时写盘）。 */
+  function markHits(ids, now = Date.now()) {
+    const uniq = [...new Set((ids || []).map(String).filter(Boolean))]
+    if (!uniq.length) return 0
+    const s = load()
+    const todayStr = new Date(now).toDateString()
+    let updated = 0
+    for (const id of uniq) {
+      const m = s.items.find((x) => x.id === id)
+      if (!m) continue
+      if (!m.lastHit || new Date(m.lastHit).toDateString() !== todayStr) m.hitDays = (m.hitDays || 0) + 1
+      m.hits = (m.hits || 0) + 1
+      m.lastHit = now
+      updated++
+    }
+    if (updated) writeJson(file(), s) // 只改命中计数，不动索引
+    return updated
+  }
+
+  function recall(query, opts = {}) {
+    const hits = searchOnly(query, opts)
+    if (hits.length) markHits(hits.map((h) => h.it.id))
     return hits
   }
 
@@ -404,10 +507,12 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     if (profs.length) parts.push('（你对' + (chat.kind === 'group' ? '正在说话的人' : '对方') + '的印象：' + profs.map((p) => (chat.kind === 'group' && p.name ? p.name + '——' : '') + p.text).join('；') + '）')
     const ins = insightsOf(personKey(chat))
     if (ins.length) parts.push('（和' + (chat.kind === 'group' ? '这个群' : '对方') + '相处的经验，照着做就好，不用说出来：' + ins.map((x) => x.text).join('；') + '）')
-    const sty = styleOf(personKey(chat))
-    const self = styleOf('self')
-    if (sty.length || self.length) {
-      parts.push('（说话方式：' + [sty.length ? '和' + (chat.kind === 'group' ? '这个群' : '对方') + '聊久了，' + sty.join('；') : '', self.length ? '你平时不知不觉会用的说法：' + self.join('、') : ''].filter(Boolean).join('。') + '。自然带一点就好，别刻意模仿，也别变成另一个人。）')
+    if (cfg.injectStyles === true) {
+      const sty = styleOf(personKey(chat))
+      const self = styleOf('self')
+      if (sty.length || self.length) {
+        parts.push('（说话方式：' + [sty.length ? '和' + (chat.kind === 'group' ? '这个群' : '对方') + '聊久了，' + sty.join('；') : '', self.length ? '你平时不知不觉会用的说法：' + self.join('、') : ''].filter(Boolean).join('。') + '。自然带一点就好，别刻意模仿，也别变成另一个人。）')
+      }
     }
     // 最近做过的事：不用等别人提，她自己记得（比如刚给你唱过歌）
     const recent = recentEvents()
@@ -484,18 +589,31 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
    * 不放进每轮都会追加的运行时上下文快照。最多 4 条、总长 ≤ 300 字。
    */
   function recallHint(chat, queryText, prevText = '') {
-    const cfg = getConfig().memory
-    if (!cfg.enabled) return ''
+    const cfg = getConfig()
+    const memCfg = cfg.memory
+    if (!memCfg.enabled) return ''
     const q = String(queryText || '').trim()
     if (!q) return ''
+    const isOwner = Boolean(chat) && chat.kind === 'private' && String(chat.userId || '') === String(cfg.ownerQQ || '')
+    const scopeActive = cfg.ext?.['memory-scope']?.enabled !== false
+    // 群聊与非主人私聊交给 memory-scope 做作用域检索与 markHits，避免先跑全库检索并虚刷 hitDays
+    if (!isOwner && scopeActive) return ''
     const backdrop = groupBackdrop(chat, q)
     const recent = recentEvents()
     const shown = new Set(recent.map((m) => m.id))
     const about = chat && chat.kind === 'private' ? chat.userId : undefined
+    const max = memCfg.recallCount || 3
     // 「嗯嗯」「然后呢」这种短句单看检索不到东西，把上一句也带上
     const ctxText = q.length < 12 ? String(prevText || '').slice(-300) : ''
-    const hits = recall(q, { about, where: (chat && chat.chatId) || '', context: ctxText }).filter((h) => !shown.has(h.it.id)).slice(0, 4)
+    const candidates = searchOnly(q, { about, where: (chat && chat.chatId) || '', context: ctxText, limit: max * 3 })
+    const hits = candidates
+      .filter((h) => !shown.has(h.it.id))
+      .filter((h) => !isCooling(chat?.chatId || '', h.it, q))
+      .slice(0, max)
     if (!hits.length) return backdrop
+    const pickedIds = hits.map((h) => h.it.id)
+    markHits(pickedIds)
+    if (chat?.chatId) recordCooldown(chat.chatId, pickedIds)
     let body = hits.map((h) => memoryLine(h.it)).join('；')
     if (body.length > 300) body = body.slice(0, 300) + '…'
     return ['（你记得这些事，方括号里是什么时候的事，聊到相关的就自然用上，别把老事当新事说，也别说「根据记忆」：' + body + '）', backdrop].filter(Boolean).join('\n')
@@ -505,21 +623,30 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
   async function reflect(chat, transcript) {
     const key = personKey(chat)
     if (!key) return 0
+    const memCfg = getConfig().memory || {}
+    const wantStyle = memCfg.injectStyles === true || memCfg.learnSelfStyle === true
     const old = insightsOf(key)
-    const oldStyle = styleOf(key)
+    const oldStyle = wantStyle ? styleOf(key) : []
     const who = chat.kind === 'group' ? '这个群' : '对方'
+    const sysPrompt = wantStyle
+      ? '你是「大肥鱼」，在回顾自己和' + who + '的相处。输出一个 JSON 对象 {"insights":[...],"style":[...]}。\n'
+        + 'insights：「怎么相处更好」的经验。概括性的、可复用的相处之道（比如「他累的时候不想多聊，简单安慰就好」「直接切正题别寒暄」），不要记具体事件，也不要写「自嘲认领」「先皮一句再表态」「说教给方案」等套路模板；和已有经验重复的合并，过时或被证伪的删掉，不超过 8 条，每条不超过 30 字。\n'
+        + 'style：' + who + '的说话习惯描述（仅作记录，不要求模仿「好家伙/行吧/得」「吃瓜捂脸收尾」「短句拆条发」这类口头禅和模板），只写客观特征；不超过 5 条，每条不超过 30 字。\n'
+        + '只输出这个 JSON 对象。'
+      : '你是「大肥鱼」，在回顾自己和' + who + '的相处。输出一个 JSON 对象 {"insights":[...]}。\n'
+        + 'insights：「怎么相处更好」的经验。概括性的、可复用的相处之道（比如「他累的时候不想多聊，简单安慰就好」「直接切正题别寒暄」），不要记具体事件，也不要写「自嘲认领」「先皮一句再表态」「说教给方案」等套路模板；和已有经验重复的合并，过时或被证伪的删掉，不超过 8 条，每条不超过 30 字。只输出这个 JSON 对象。'
+    const userText = wantStyle
+      ? `已有经验：\n${old.map((x) => '- ' + x.text).join('\n') || '（还没有）'}\n\n已记下的说话方式：\n${oldStyle.map((x) => '- ' + x).join('\n') || '（还没有）'}\n\n最近的聊天：\n${transcript}`
+      : `已有经验：\n${old.map((x) => '- ' + x.text).join('\n') || '（还没有）'}\n\n最近的聊天：\n${transcript}`
     const out = await askModel(dsh, {
       cfg: getConfig(),
-      system: '你是「大肥鱼」，在回顾自己和' + who + '的相处。输出一个 JSON 对象 {"insights":[...],"style":[...]}。\n'
-        + 'insights：「怎么相处更好」的经验。概括性的、可复用的相处之道（比如「他累的时候不想多聊，简单安慰就好」「喜欢被吐槽，不喜欢太正经」），不要记具体事件和事实细节；和已有经验重复的合并，过时或被证伪的删掉，不超过 8 条，每条不超过 30 字。\n'
-        + 'style：' + who + '的说话方式，以及你和' + who + '聊天时可以自然贴近的地方（比如「消息很短，常一句话分几条发」「爱用“hhh”和“草”」「不爱用标点」「喜欢叠字」），只写说话的形式和习惯，不写内容；不超过 5 条，每条不超过 30 字。\n'
-        + '只输出这个 JSON 对象。',
-      text: `已有经验：\n${old.map((x) => '- ' + x.text).join('\n') || '（还没有）'}\n\n已记下的说话方式：\n${oldStyle.map((x) => '- ' + x).join('\n') || '（还没有）'}\n\n最近的聊天：\n${transcript}`,
+      system: sysPrompt,
+      text: userText,
       maxTokens: 1500,
       temperature: 0.3,
     })
     const { insights: rawIns, style: rawStyle } = parseReflection(out)
-    if (rawStyle.length) setStyle(key, rawStyle)
+    if (wantStyle && rawStyle.length) setStyle(key, rawStyle)
     const arr = rawIns.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 8)
     if (!arr.length) return 0
     const now = Date.now()
@@ -697,6 +824,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
 
   /** 从各人的说话方式里，沉淀出几条她自己不知不觉学会的说法（很少、很淡）。 */
   async function learnSelfStyle() {
+    if (getConfig().memory?.learnSelfStyle !== true) return
     const s = load()
     const pool = Object.entries(s.styles || {}).filter(([k]) => k !== 'self').flatMap(([, v]) => v)
     if (pool.length < 3) return
@@ -752,6 +880,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
 
   return {
     recallHint,
+    searchOnly, markHits, isCooling, recordCooldown, computeRetention,
     add, addEvent, recentEvents, update, remove, restore, recall, contextFor, consolidate, tick, topicScore, importCandidates, importCommit,
     profiles: () => { const s = load(); return Object.entries(s.profiles || {}).map(([qq, p]) => ({ qq, ...p })).sort((a, b) => b.at - a.at) },
     setProfile, buildProfile,

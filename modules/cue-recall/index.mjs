@@ -1,12 +1,24 @@
 // 线索召回 —— 用户模块（Aurabot 扩展接口 v1）
 //
-// 默认不查旧事。只有对方明确给了线索（“还记得”“上次”“以前”“那年”……）时，
-// 才去冷记忆库和全量存档里找少量相关片段，放进这一轮。
-// 找不到就说记不清，不编；普通问候、日常闲聊、她自己主动想起都不会触发。
+// v1.0.1：
+//  - 接入 message-index（SQLite/FTS5）优先秒级检索，减少对全量 JSONL 的同步扫描；
+//  - 提取话题关键词再查 FTS5，避免“你还记得上次…”这类虚词把 AND 检索拖成 0 命中；
+//  - 找不到冷记忆/归档时，先检查热记忆是否已有命中，避免注入自相矛盾的“没找到具体记录”。
 //
 // 隐私：群聊只查这个群，私聊只查这个私聊；主人私聊才可以查全部。
 
-const CUE = /(还记得|记不记得|还记不记得|记着|以前|之前|上次|那次|那天|那年|小时候|第一次|你说过|我说过|我们说过|约好|答应过|旧事|往事|当年|老早|很早以前|好久以前|去年|上个月|前阵子|那天晚上|那天早上)/
+const CUE = /(还记得|记不记得|还记不记得|你记得|记得吗|记着吗|以前|之前|上次|那次|那天|那年|小时候|第一次|你说过|我说过|我们说过|提过吗|问过吗|聊过|约好|答应过|旧事|往事|当年|老早|很早以前|好久以前|去年|上个月|前阵子|那天晚上|那天早上)/
+const STRIP_FILLERS = /(请问|你还记得|你记不记得|还记不记得|记不记得|还记得|你记得|记得吗|记着吗|记着|以前|之前|上次|那次|那天|那年|小时候|第一次|你说过|我说过|我们说过|提过吗|问过吗|聊过|约好|答应过|旧事|往事|当年|老早|很早以前|好久以前|去年|上个月|前阵子|那天晚上|那天早上|是不是|有没有|叫什么|是什么|在哪儿|在哪里|怎么说|什么的|那个|那件事|那个事)/g
+
+export function extractTopicQuery(text) {
+  const s = String(text || '')
+    .replace(STRIP_FILLERS, ' ')
+    .replace(/[吗呢啊呀吧嘛哇了的么？?！!，,。.]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const compact = s.replace(/\s+/g, '')
+  return compact.length >= 2 ? s : String(text || '').trim()
+}
 
 function whenText(at) {
   const t = Number(at)
@@ -22,9 +34,9 @@ function whenText(at) {
 export default {
   id: 'cue-recall',
   name: '线索召回',
-  version: '1.0.0',
+  version: '1.1.1',
   api: 1,
-  description: '只有对方明确提到旧事时，才去冷库和全量存档里找少量片段；找不到就说记不清',
+  description: '提到旧事时，联动冷记忆库 + SQLite 混合语义检索（Embedding + FTS5）找片段',
 
   defaults: {
     enabled: true,
@@ -53,6 +65,14 @@ export default {
       return String(row.chatId || '') === String(chat.chatId || '')
     }
 
+    function allowedHot(it, chat) {
+      if (!it || !chat) return false
+      if (isOwnerChat(chat)) return true
+      if (String(it.chatId || '') === String(chat.chatId || '')) return true
+      if (String(it.source || '') === 'event' && String(it.chatId || '') === '') return true
+      return false
+    }
+
     function recentIds(chatId) {
       const now = Date.now()
       const rows = (lastInjected.get(chatId) || []).filter((x) => now - x.at < 10 * 60_000)
@@ -74,36 +94,85 @@ export default {
       return ''
     }
 
+    function hasHotMatch(topicQ, chat) {
+      try {
+        const mem = api.use?.('memory')
+        const lib = api.lib?.('features/memory.js')
+        if (!mem || typeof mem.list !== 'function' || !lib?.buildIndex || !lib?.search) return false
+        const items = (mem.list('') || []).filter((m) => !m.invalidAt)
+        if (!items.length) return false
+        const idx = lib.buildIndex(items)
+        const hits = lib.search(idx, topicQ, {
+          minScore: 1.0,
+          limit: 6,
+        }) || []
+        return hits.some((h) => {
+          if (!allowedHot(h.it, chat)) return false
+          const realTerms = Array.isArray(h.why) ? h.why.filter((w) => w && w !== '（关于这个人）') : ['term']
+          return realTerms.length > 0 && (Number(h.score) || 0) >= 1.0
+        })
+      } catch {
+        return false
+      }
+    }
+
     function collect(query, chat) {
       const cfg = api.settings()
       const limit = Math.max(1, Math.min(6, Number(cfg.maxItems) || 3))
+      const months = Math.max(1, Number(cfg.months) || 12)
       const cold = api.use('memory-cold')
+      const mi = api.use('message-index')
       const archive = api.use('memory-archive')
       const rows = []
       const clean = (s) => String(s || '').replace(/<[^>]{1,40}>/g, '').replace(/\s+/g, ' ').trim()
       const who = (s) => {
         const x = String(s || '').trim()
-        return x === '她' || x === 'bot' ? '我' : x
+        return x === '她' || x === 'bot' || x === 'assistant' ? '我' : x === 'user' ? '对方' : x
       }
 
+      const topicQ = extractTopicQuery(query)
+
+      // 1) 冷记忆库（提炼过的结构化条）
       let coldResult = { items: [], needConfirm: false, candidates: [], cues: {} }
       try {
         coldResult = cold?.searchStructured?.(query, { limit: limit + 2 })
-          || { items: cold?.search?.(query, { limit: limit + 2 }) || [], needConfirm: false, candidates: [], cues: {} }
+          || { items: cold?.search?.(topicQ, { limit: limit + 2 }) || [], needConfirm: false, candidates: [], cues: {} }
         for (const h of coldResult.items) {
           if (!allowed(h, chat)) continue
           rows.push({ id: 'c:' + h.id, text: clean(h.text).slice(0, 160), about: who(h.about), at: Number(h.at) || 0, when: h.when || whenText(h.at), source: 'cold' })
         }
       } catch (error) { api.log.debug('查冷库失败：' + error.message) }
 
+      // 2) SQLite FTS5 消息索引（毫秒级，避免每次线性扫 JSONL）
       try {
-        for (const h of (archive?.search?.(query, { limit: limit + 3, months: Number(cfg.months) || 12 }) || [])) {
-          if (!allowed(h, chat)) continue
-          rows.push({ id: 'a:' + String(h.id || h.at + ':' + h.text.slice(0, 20)), text: clean(h.text).slice(0, 160), about: who(h.nickname), at: Number(h.at) || 0, when: h.when || whenText(h.at), source: 'archive' })
+        if (mi && typeof mi.search === 'function' && chat?.chatId) {
+          const chatIds = isOwnerChat(chat) ? null : [String(chat.chatId)]
+          const res = mi.search({ q: topicQ, days: Math.min(3650, months * 31), chatIds, limit: limit + 3 })
+          for (const h of (res?.rows || [])) {
+            if (!allowed(h, chat)) continue
+            rows.push({
+              id: 'mi:' + String(h.id),
+              text: clean(h.snippet).slice(0, 160),
+              about: isOwnerChat(chat) && h.chatId ? `${who(h.role)}` : who(h.role),
+              at: Number(h.at) || 0,
+              when: whenText(h.at),
+              source: 'index',
+            })
+          }
         }
-      } catch (error) { api.log.debug('查全量存档失败：' + error.message) }
+      } catch (error) { api.log.debug('查消息索引失败：' + error.message) }
 
-      // 冷库（提炼过的）优先，再补原话；同一条内容只留一次
+      // 3) 仅在索引不存在或仍不足 limit 条时兜底全量存档（兼容微信/视频等跨渠道流水）
+      if (!mi || rows.length < limit) {
+        try {
+          for (const h of (archive?.search?.(topicQ, { limit: limit + 3, months }) || [])) {
+            if (!allowed(h, chat)) continue
+            if (mi && String(h.channel || 'qq') === 'qq' && rows.some((r) => r.source === 'index')) continue
+            rows.push({ id: 'a:' + String(h.id || h.at + ':' + h.text.slice(0, 20)), text: clean(h.text).slice(0, 160), about: who(h.nickname), at: Number(h.at) || 0, when: h.when || whenText(h.at), source: 'archive' })
+          }
+        } catch (error) { api.log.debug('查全量存档失败：' + error.message) }
+      }
+
       const seen = new Set()
       const picked = []
       for (const r of rows) {
@@ -115,6 +184,7 @@ export default {
       }
       return {
         picked,
+        topicQ,
         needConfirm: Boolean(coldResult.needConfirm),
         candidates: (coldResult.candidates || [])
           .filter((c) => allowed(c, chat))
@@ -128,12 +198,48 @@ export default {
       }
     }
 
-    function blockFor(queryText, prevText, chat) {
+    async function collectAsync(query, chat) {
+      const base = collect(query, chat)
       const cfg = api.settings()
-      if (!cfg.enabled || !chat || chat.kind === 'system') return ''
-      const cue = cueText(queryText, prevText)
-      if (!cue) return ''
-      const { picked, needConfirm, candidates } = collect(cue, chat)
+      const limit = Math.max(1, Math.min(6, Number(cfg.maxItems) || 3))
+      const hybrid = api.use?.('memory-hybrid')
+      if (!hybrid || typeof hybrid.searchHybrid !== 'function') return base
+      try {
+        const res = await hybrid.searchHybrid({
+          query: base.topicQ || query,
+          where: { level: isOwnerChat(chat) ? 'full' : 'social', chat },
+          kinds: ['cold', 'vision', 'diary', 'bili', 'hot', 'archive'],
+          limit: limit + 2,
+          pureVecMinCos: 0.51, // 自动前置注入要求更高语义把握，避免无词面重合的误招回
+          interactive: true,
+          embedTimeoutMs: 2500,
+        })
+        const seen = new Set(base.picked.map((r) => String(r.text || '').replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 40)))
+        const extra = []
+        for (const it of (res?.items || [])) {
+          const t = String(it.text || '').replace(/<[^>]{1,40}>/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)
+          const key = t.replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 40)
+          if (!key || seen.has(key)) continue
+          seen.add(key)
+          extra.push({
+            id: 'h:' + String(it.docKey || key.slice(0, 12)),
+            text: t,
+            about: String(it.aboutName || ''),
+            at: Number(it.at) || 0,
+            when: whenText(it.at),
+            source: 'hybrid:' + String(it.kind || ''),
+          })
+        }
+        return { ...base, picked: [...base.picked, ...extra].slice(0, limit) }
+      } catch (error) {
+        api.log.debug('混合语义召回跳过：' + error.message)
+        return base
+      }
+    }
+
+    function formatBlock(queryText, prevText, chat, result) {
+      const cfg = api.settings()
+      const { picked, topicQ, needConfirm, candidates } = result
       if (needConfirm && candidates.length >= 2) {
         const labels = candidates.slice(0, 2).map((c, i) => `${i + 1}. ${c.when}${c.about ? ' [' + c.about + ']' : ''} ${String(c.text).slice(0, 55)}`).join('；')
         return '（对方说的旧事有几种可能，先问一句是哪一次：' + labels + '。不要直接编，也不要说“我查一下”。）'
@@ -141,6 +247,7 @@ export default {
       const seen = recentIds(chat.chatId || '')
       const fresh = picked.filter((h) => !seen.has(h.id))
       if (!picked.length) {
+        if (hasHotMatch(topicQ, chat)) return ''
         return '（对方提到了过去的事，但你没找到具体记录。先问一句是哪件事，不要编，也不要说“我查一下记录”。）'
       }
       const chosen = (fresh.length ? fresh : picked).slice(0, Math.max(1, Number(cfg.maxItems) || 3))
@@ -151,10 +258,26 @@ export default {
       return '（对方提到了过去的事，你在旧记忆里找到这些片段；只挑这次用得上的说，别全部念出来，也不要说“根据记忆/我查一下”：' + body + '。找不到的部分就问，不要编。）'
     }
 
-    api.on('prompt', (content, info) => {
+    function blockFor(queryText, prevText, chat) {
+      const cfg = api.settings()
+      if (!cfg.enabled || !chat || chat.kind === 'system') return ''
+      const cue = cueText(queryText, prevText)
+      if (!cue) return ''
+      return formatBlock(queryText, prevText, chat, collect(cue, chat))
+    }
+
+    async function blockForAsync(queryText, prevText, chat) {
+      const cfg = api.settings()
+      if (!cfg.enabled || !chat || chat.kind === 'system') return ''
+      const cue = cueText(queryText, prevText)
+      if (!cue) return ''
+      return formatBlock(queryText, prevText, chat, await collectAsync(cue, chat))
+    }
+
+    api.on('prompt', async (content, info) => {
       try {
         if (!Array.isArray(content) || !info || !info.chat) return content
-        const block = blockFor(info.queryText || '', info.prevText || '', info.chat)
+        const block = await blockForAsync(info.queryText || '', info.prevText || '', info.chat)
         if (!block) return content
         return [{ type: 'text', text: block }, ...content]
       } catch (error) {
@@ -169,12 +292,12 @@ export default {
       const chat = chatId.startsWith('group:')
         ? { kind: 'group', groupId: chatId.slice(6), chatId }
         : { kind: 'private', userId: chatId.slice(8), chatId }
-      return { ok: true, block: blockFor(String(q.text || ''), '', chat) }
+      return { ok: true, block: await blockForAsync(String(q.text || ''), '', chat) }
     })
 
-    api.rule(() => '别人提到很久以前的事，你可能会想起一些片段；想不起就直说记不清，不要编，也不要说“我查一下记录”。')
+    // memory_search 规则统一收口到 memory-hybrid
 
-    api.log.info('线索召回已挂上（只在对方明确提到旧事时查冷库/存档）')
-    return { blockFor, collect }
+    api.log.info('线索召回 v1.1.0 已挂上（冷库 + SQLite FTS5 + 混合语义召回）')
+    return { blockFor, blockForAsync, collect, collectAsync, extractTopicQuery }
   },
 }

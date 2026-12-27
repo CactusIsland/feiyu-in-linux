@@ -133,8 +133,15 @@ export function createQzone({ getConfig, onebot, hub, log, onDiary, pickImage })
   }
 
   function todayExcerpt(maxLines = 60) {
+    const ownerQQ = String((getConfig().owner || getConfig().ownerQQ) || '')
     const lines = hub.chatLogOf(dayKey())
-      .filter((l) => !String(l.chatId).startsWith('system:'))
+      .filter((l) => {
+        const cid = String(l.chatId || '')
+        if (cid.startsWith('system:')) return false
+        // 只取群聊和主人私聊；别人的私聊不进公开说说
+        if (cid.startsWith('private:')) return cid === 'private:' + ownerQQ
+        return true
+      })
       .slice(-maxLines)
       .map((l) => `${new Date(l.t).toTimeString().slice(0, 5)} ${l.who === 'bot' ? '我' : l.who}：${l.text}`)
     return lines.join('\n')
@@ -153,7 +160,7 @@ export function createQzone({ getConfig, onebot, hub, log, onDiary, pickImage })
       const prompt = [
         `【写空间日记】现在是 ${now.getMonth() + 1} 月 ${now.getDate()} 日 ${now.toTimeString().slice(0, 5)}。`,
         excerpt ? `今天你在 QQ 上的聊天片段（「我」是你自己）：\n${excerpt}` : '今天还没怎么聊天。',
-        `请用你自己的口吻写一条 QQ 空间说说，第一人称，${cfg.minChars}~${cfg.maxChars} 个字，像真人随手发的动态：可以写今天发生的小事、心情、想吃的白米饭。`,
+        `请用你自己的口吻写一条 QQ 空间说说，第一人称，${cfg.minChars}~${cfg.maxChars} 个字，像真人随手记一笔生活片段、看到的画面或当下想法：真实克制、有细节感，不套模板，不要刻意提白米饭、余额或自嘲卖惨。`,
         '不要分条、不要 |||、不要 <voice>/<sticker> 标记、不要 Markdown、不要加引号，只输出说说正文本身。',
       ].join('\n\n')
       let text = await hub.runSystemTurn('diary', '空间日记', prompt)

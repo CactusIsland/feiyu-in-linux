@@ -19,25 +19,38 @@ function clockMinutes(text, fallback) {
   return Math.min(23, Math.max(0, Number(m[1]))) * 60 + Math.min(59, Math.max(0, Number(m[2])))
 }
 
-function inSleepWindow(now, startText, endText) {
-  const start = clockMinutes(startText, 23 * 60 + 30)
-  const end = clockMinutes(endText, 9 * 60)
-  const mins = now.getHours() * 60 + now.getMinutes()
-  if (start === end) return false
-  return start < end ? (mins >= start && mins < end) : (mins >= start || mins < end)
+// 北京时间的每日边界不依赖服务器进程的 TZ。
+const DAY = 24 * HOUR
+const MINUTE = 60_000
+const localDay = at => Math.floor((at + 8 * HOUR) / DAY) * DAY - 8 * HOUR
+function nextClock(at, minute) {
+  const t = localDay(at) + minute * MINUTE
+  return t > at ? t : t + DAY
 }
-
-function clockText(mins) {
-  return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
+function schedule(settings) {
+  return {
+    start: clockMinutes(settings.sleepStart, 23 * 60 + 30),
+    end: clockMinutes(settings.sleepEnd, 9 * 60),
+  }
+}
+function duringSleep(at, plan, override) {
+  if (override && at >= override.at && (!override.until || at < override.until)) return override.asleep
+  const minute = Math.floor((at - localDay(at)) / MINUTE)
+  const { start, end } = plan
+  return start < end ? minute >= start && minute < end : start !== end && (minute >= start || minute < end)
+}
+function amount(value, fallback) {
+  return value != null && String(value).trim() && Number.isFinite(Number(value)) && Number(value) >= 0
+    ? Number(value) : fallback
 }
 
 /** @type {import('../aurabot').AurabotModule} */
 export default {
   id: 'life-state',
   name: '作息与身体',
-  version: '1.0.0',
+  version: '1.1.0',
   api: 1,
-  description: '精力、饥饿、作息：会累会饿会睡，只影响语气，不拦回话',
+  description: '管理精力、饥饿和睡眠。睡觉时暂停主动活动，仍可回复主人。',
 
   defaults: {
     enabled: true,
@@ -80,8 +93,8 @@ export default {
       version: 1,
       at: Date.now(),
       lastTick: 0,
-      energy: Number(cfg().energyStart) || 80,
-      hunger: Number(cfg().hungerStart) || 40,
+      energy: clamp(amount(cfg().energyStart, 80)),
+      hunger: clamp(amount(cfg().hungerStart, 40)),
       asleep: false,
       sleepSince: 0,
       lastWake: 0,
@@ -111,27 +124,57 @@ export default {
       } catch (error) {}
     })
 
+    const isAsleep = (at = Date.now()) => duringSleep(at, schedule(cfg()), state.sleepOverride)
+    function nextWakeAt(at = Date.now()) {
+      if (!isAsleep(at)) return 0
+      const plan = schedule(cfg())
+      const boundary = state.sleepOverride?.until
+      if (boundary > at && !isAsleep(boundary)) return boundary
+      return plan.start === plan.end ? 0 : nextClock(Math.max(at, boundary || 0), plan.end)
+    }
+    function currentState() {
+      const asleep = isAsleep()
+      return asleep === state.asleep ? state : { ...state, asleep }
+    }
+    function syncRoom() {
+      try { api.use('room')?.syncBody?.(true) } catch (error) { api.log.warn('同步小家失败：' + error.message) }
+    }
     function catchUp() {
       const now = Date.now()
-      const hours = state.lastTick ? Math.max(0, Math.min(72, (now - state.lastTick) / HOUR)) : 0
-      const asleepNow = inSleepWindow(new Date(now), cfg().sleepStart, cfg().sleepEnd)
-      if (hours > 0) {
-        if (asleepNow) {
-          state.energy = clamp(state.energy + (Number(cfg().energySleepGainPerHour) || 10) * hours)
-          state.hunger = clamp(state.hunger + (Number(cfg().hungerSleepGainPerHour) || 1.2) * hours)
-        } else {
-          state.energy = clamp(state.energy - (Number(cfg().energyDecayPerHour) || 2.5) * hours)
-          state.hunger = clamp(state.hunger + (Number(cfg().hungerGainPerHour) || 3.5) * hours)
-        }
+      const settings = cfg()
+      const plan = schedule(settings)
+      const override = state.sleepOverride
+      let cursor = Math.min(now, Number(state.lastTick) || now)
+      // 保留原有离线保护：超过 6 小时只结算最近 2 小时。
+      if (now - cursor > 6 * HOUR) cursor = now - 2 * HOUR
+      let previous = Boolean(state.asleep)
+      let changedAt = now
+      while (cursor < now) {
+        const resting = duringSleep(cursor, plan, override)
+        if (previous !== resting) changedAt = cursor
+        previous = resting
+        let end = Math.min(now, nextClock(cursor, plan.start), nextClock(cursor, plan.end))
+        if (override?.at > cursor) end = Math.min(end, override.at)
+        if (override?.until > cursor) end = Math.min(end, override.until)
+        const hours = (end - cursor) / HOUR
+        const energyRate = resting ? amount(settings.energySleepGainPerHour, 10) : -amount(settings.energyDecayPerHour, 2.5)
+        const hungerRate = resting ? amount(settings.hungerSleepGainPerHour, 1.2) : amount(settings.hungerGainPerHour, 3.5)
+        state.energy = clamp(state.energy + energyRate * hours)
+        state.hunger = clamp(state.hunger + hungerRate * hours)
+        cursor = end
       }
-      if (asleepNow !== Boolean(state.asleep)) {
+      if (override?.until && override.until <= now) delete state.sleepOverride
+      const asleepNow = isAsleep(now)
+      const changed = asleepNow !== Boolean(state.asleep)
+      if (changed) {
         state.asleep = asleepNow
+        if (previous !== asleepNow) changedAt = now
         if (asleepNow) {
-          state.sleepSince = now
+          state.sleepSince = changedAt
           petAnim('困了，先眯一会儿', '原地小憩沉眠')
           api.log.info('进入睡觉状态')
         } else {
-          state.lastWake = now
+          state.lastWake = changedAt
           petAnim('醒了，伸个懒腰', '超大伸懒腰')
           api.log.info('醒来')
         }
@@ -149,6 +192,7 @@ export default {
         try { api.use('mood')?.nudge?.(-0.15, '饿了') } catch (error) {}
       }
       save()
+      if (changed) syncRoom()
     }
 
     function label() {
@@ -161,41 +205,60 @@ export default {
 
     function contextLine() {
       if (!cfg().enabled) return ''
+      // 仅在极端状态（真睡着/极度困倦/极度饥饿）才轻量提示，平时不往上下文里硬塞饥饿状态
+      if (!state.asleep && state.hunger < 85 && state.energy > 12) return ''
       const l = label()
-      return `（你现在的身体状态：${l.energy}，${l.hunger}，${state.asleep ? '正在睡觉、迷迷糊糊' : '醒着'}。这会自然影响语气，别主动报数值。）`
+      return `（身体参考：${l.energy}，${l.hunger}，${state.asleep ? '正在睡觉' : '醒着'}。对方没问就别主动提饿了或做饭。）`
     }
 
     api.context(({ chat }) => (chat?.kind === 'system' ? '' : contextLine()))
 
-    api.rule(() => '你困的时候话会变少、句子更短；饿的时候容易想到吃的；不要主动报精力/饥饿数值。')
+    api.rule(() => '不要主动报精力或饥饿数值，对方没问起吃喝就别动不动扯自己饿了或正在做饭。')
 
-    function feed(chatId) {
-      state.hunger = clamp(state.hunger - (Number(cfg().feedHunger) || 25))
-      state.energy = clamp(state.energy + (Number(cfg().feedEnergy) || 8))
+    function feed(chatId, opts = {}) {
+      const food = String(opts.food || '白米饭').trim().slice(0, 24) || '白米饭'
+      const source = ['body', 'ai', 'owner'].includes(opts.src) ? opts.src : 'owner'
+      const clip = opts.clip || (food.includes('白米饭') ? '吃白饭' : '吃午餐')
+      state.hunger = clamp(state.hunger - amount(cfg().feedHunger, 25))
+      state.energy = clamp(state.energy + amount(cfg().feedEnergy, 8))
       state.lastMeal = Date.now()
+      state.lastMealFood = food
+      state.lastMealSource = source
+      state.lastMealClip = clip
       save()
-      try { api.use('mood')?.nudge?.(0.2, '吃到白米饭') } catch (error) {}
-      petAnim('开饭！白米饭！', '吃白饭')
-      if (cfg().feedGif) {
-        try { api.use('pet-shot')?.sendGif?.(chatId, '吃白饭').catch?.(() => {}) } catch (error) {}
+      try { api.use('mood')?.nudge?.(0.2, '吃到' + food) } catch (error) {}
+      if (!isAsleep()) {
+        petAnim('开饭！' + food + '！', clip)
+        // 仅对用户直接发起的 QQ 喂饭命令回复动图。自主行为和小家按钮不主动发 QQ。
+        if (chatId && source === 'owner' && opts.replyGif !== false && cfg().feedGif) {
+          try { api.use('pet-shot')?.sendGif?.(chatId, clip).catch?.(() => {}) } catch (error) {}
+        }
       }
-      return `吃饱了：精力 ${Math.round(state.energy)}/100，肚子 ${Math.round(state.hunger)}/100。`
+      return '吃饱了：精力 ' + Math.round(state.energy) + '/100，肚子 ' + Math.round(state.hunger) + '/100。'
     }
 
-    function sleep(chatId) {
-      state.asleep = true
-      state.sleepSince = Date.now()
+    function setManualSleep(asleep) {
+      catchUp()
+      const now = Date.now()
+      const plan = schedule(cfg())
+      const until = plan.start === plan.end ? 0 : nextClock(now, asleep ? plan.end : plan.start)
+      if (asleep || until) state.sleepOverride = { asleep, at: now, until }
+      else delete state.sleepOverride
+      state.asleep = asleep
+      if (asleep) state.sleepSince = now
+      else state.lastWake = now
       save()
+      syncRoom()
+    }
+    function sleep() {
+      setManualSleep(true)
       petAnim('我先睡了，晚安', '原地小憩沉眠')
-      return `睡了。作息：${cfg().sleepStart} - ${cfg().sleepEnd}。`
+      return '睡了。作息：' + cfg().sleepStart + ' - ' + cfg().sleepEnd + '。'
     }
-
-    function wake(chatId) {
-      state.asleep = false
-      state.lastWake = Date.now()
-      save()
+    function wake() {
+      setManualSleep(false)
       petAnim('醒了，伸个懒腰', '超大伸懒腰')
-      return `醒了。精力 ${Math.round(state.energy)}/100，肚子 ${Math.round(state.hunger)}/100。`
+      return '醒了。精力 ' + Math.round(state.energy) + '/100，肚子 ' + Math.round(state.hunger) + '/100。'
     }
 
     function statusText() {
@@ -224,16 +287,19 @@ export default {
       run: async (arg, msg) => wake(msg?.chatId),
     })
 
-    api.route('/state', async () => ({ ok: true, ...state, labels: label(), sleepWindow: [cfg().sleepStart, cfg().sleepEnd] }))
-    api.route('/feed', async (req) => feed(String(api.core.http.query(req).chat || `private:${api.config().ownerQQ || ''}`)))
+    api.route('/state', async () => ({ ok: true, ...currentState(), nextWakeAt: nextWakeAt(), labels: label(), sleepWindow: [cfg().sleepStart, cfg().sleepEnd] }))
+    api.route('/feed', async () => feed(undefined, { replyGif: false }))
     api.route('/sleep', async () => sleep())
     api.route('/wake', async () => wake())
 
     api.every(10 * 60_000, catchUp, '作息与身体')
+    api.every(30_000, () => {
+      if (Boolean(state.asleep) !== isAsleep() || (state.sleepOverride?.until && Date.now() >= state.sleepOverride.until)) catchUp()
+    }, '作息边界')
     api.later(60_000, catchUp)
     catchUp()
     api.log.info('作息与身体已挂上（精力/饥饿/睡眠，只影响语气）')
 
-    return { state: () => state, feed, sleep, wake, catchUp, statusText }
+    return { state: currentState, isAsleep, nextWakeAt, feed, sleep, wake, catchUp, statusText }
   },
 }

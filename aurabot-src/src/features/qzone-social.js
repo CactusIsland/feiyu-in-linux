@@ -54,7 +54,7 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
   // 空间里看到的东西记进流水（chatId = qzone），每次整理记忆时从里面提炼关于好友的事
   const remember = (who, uin, text) => { try { hub.logChat?.('qzone', who, text, uin) } catch (error) {} }
   const file = () => dataDir('qzone-social.json')
-  const load = () => readJson(file(), () => ({ day: '', count: 0, lastRun: 0, replied: {}, seen: [], history: [] }))
+  const load = () => readJson(file(), () => ({ day: '', count: 0, lastRun: 0, replied: {}, seen: [], watch: [], history: [] }))
   const save = (s) => writeJson(file(), s)
   let busy = false
 
@@ -103,12 +103,14 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
         const thread = t.thread.map((x) => `${name(x)}：${String(x.content).slice(0, 150)}`).join('\n')
         // 同一条说说下别人在聊的，也让她知道（不重复说、能接上大家的话）
         const others = summarizeComments(d.comments, { selfId: self(), ownerQQ: getConfig().ownerQQ, ownerName: owner(), exclude: c.comment_id, max: 6 })
+        const isOwnerLast = String(last.uin) === String(getConfig().ownerQQ)
+        const ownerNote = isOwnerLast ? `（注意：${last.name} 是你的${owner()}，说话亲近自然、嘴硬打趣就行，别像怼陌生人一样呛他。）` : ''
         const text = await write(`你在 QQ 空间发过一条说说：「${String(m.content).slice(0, 200)}」${m.images?.length ? `（配了 ${m.images.length} 张图）` : ''}\n` +
           (others.length ? `这条说说下面大家的评论：\n${others.join('\n')}\n\n` : '') +
-          `你要回的是这一串：\n${thread}\n\n${last.name} 刚刚说了新的话，结合说说内容和上面的评论，用你的口气接着回 TA 一句。`)
+          `你要回的是这一串：\n${thread}\n\n${last.name} 刚刚说了新的话，结合说说内容和上面的评论，用你的口气接着回 TA 一句。${ownerNote}`)
         if (!text) continue
         await sendComment(m.tid, `回复 ${last.name}：${text}`)
-        memory?.addEvent?.({ text: `在空间回复了${last.name}的评论：${text}`, about: String(last.uin), aboutName: last.name, tags: ['空间'], importance: 0.35 })
+        memory?.addEvent?.({ text: `在空间回复了${last.name}的评论：${text}`, about: String(last.uin), aboutName: last.name, tags: ['空间'], importance: 0.25 })
         record(s, { kind: 'reply', who: last.name, post: String(m.content).slice(0, 30), text })
         done++
       }
@@ -159,9 +161,55 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
       await sendComment(f.key, text, f.uin)
       memory?.addEvent?.({ text: `在空间评论了${isOwner ? owner() : f.nickname}的说说「${content.slice(0, 24)}」：${text}`, about: String(f.uin), aboutName: f.nickname, tags: ['空间'] })
       record(s, { kind: 'comment', who: f.nickname, post: content.slice(0, 30), text })
+      // 记下来：这条说说她留过言，之后有人回她，再按概率接一句
+      s.watch = [...(s.watch || []).filter((w) => w && String(w.tid) !== String(f.key)), { tid: f.key, uin: String(f.uin), name: f.nickname || '', at: Date.now() }].slice(-12)
       done++
     }
     s.seen = [...seen].slice(-300)
+    return done
+  }
+
+  /**
+   * 她在好友说说下留过言、之后有人回她：按概率接一句。
+   * 回不回都只处理一次（人的回复进了 handled），免得同一句话来回问十遍。
+   */
+  async function watchReplies(s, budget) {
+    const c = getConfig().qzoneSocial
+    const chance = Number(c.replyChance ?? 0.8)
+    let done = 0
+    const keep = []
+    for (const w of (s.watch || []).slice()) {
+      if (!w || !w.tid) continue
+      if (Date.now() - Number(w.at || 0) > 3 * 86400_000) continue // 三天前的留言不再盯
+      if (done >= budget) { keep.push(w); continue }
+      let d = null
+      try {
+        d = await onebot.call('get_qzone_msg_detail', { tid: w.tid, target_uin: Number(w.uin) || undefined, num: 30 }, { timeoutMs: 20000 })
+      } catch (error) { keep.push(w); continue }
+      let keepGoing = false
+      for (const cm of d?.comments || []) {
+        if (done >= budget) { keepGoing = true; break }
+        const handled = new Set(s.replied[w.tid] || [])
+        const t = pendingInThread(cm, self(), handled)
+        if (!t.pending.length) continue
+        if (!t.thread.some((x) => String(x.uin) === self())) continue // 只接她自己参与过的那一串
+        keepGoing = true
+        for (const id of t.pending.map((x) => x.id)) handled.add(id)
+        s.replied[w.tid] = [...handled].slice(-200)
+        const last = t.pending[t.pending.length - 1]
+        for (const x of t.pending) remember(x.name, x.uin, `在${w.name || '好友'}的说说下面回你：${String(x.content).slice(0, 200)}`)
+        if (Math.random() >= chance) continue // 不回也不再看
+        const thread = t.thread.map((x) => `${String(x.uin) === self() ? '你' : x.name}：${String(x.content).slice(0, 150)}`).join('\n')
+        const text = await write(`你在 QQ 空间给${w.name || '好友'}的说说留过言，现在这一串下面又有人说话了：\n${thread}\n\n${last.name} 刚刚回了你，用你的口气接着回 TA 一句。`)
+        if (!text) continue
+        await sendComment(w.tid, `回复 ${last.name}：${text}`, w.uin)
+        memory?.addEvent?.({ text: `在空间回复了${last.name}：${text}`, about: String(last.uin), aboutName: last.name, tags: ['空间'], importance: 0.3 })
+        record(s, { kind: 'reply', who: last.name, post: `给${w.name || '好友'}的留言`, text })
+        done++
+      }
+      if (keepGoing) keep.push(w)
+    }
+    s.watch = keep.slice(-12)
     return done
   }
 
@@ -179,7 +227,9 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
       if (!left) return { ok: true, message: '今天互动够多了', replies: 0, comments: 0 }
       const replies = c.replyOwn ? await replyOwn(s, Math.min(3, left)) : 0
       const comments = c.commentFriends ? await browseFriends(s, Math.min(2, Math.max(0, c.maxPerDay - s.count))) : 0
-      return { ok: true, message: `回了 ${replies} 条评论，评了 ${comments} 条好友说说`, replies, comments }
+      // 在她留过言的好友说说下面，有人回她就按概率接一句
+      const follow = c.commentFriends || c.replyOwn ? await watchReplies(s, Math.min(2, Math.max(0, c.maxPerDay - s.count))) : 0
+      return { ok: true, message: `回了 ${replies} 条评论，评了 ${comments} 条好友说说，接了 ${follow} 条回复`, replies, comments, follow }
     } catch (error) {
       log.warn('逛空间出错：', error.message)
       return { ok: false, message: error.message }

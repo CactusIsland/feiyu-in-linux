@@ -15,8 +15,7 @@ export default {
     api.every(60_000, () => speakUp.tick(), '主动搭话')
     api.route('/speakup/fire', async () => {
       if (!api.config().enabled) return { ok: false, message: '先打开总开关' }
-      await speakUp.fire('手动')
-      return { ok: true, message: '叫她去找你了' }
+      return speakUp.fire('手动')
     })
     return speakUp
   },

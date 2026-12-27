@@ -190,6 +190,15 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
     // 内置模块和替换它的版本用原来的路径（内置的面板页照常能用）；新模块放在 /ext/模块id/ 下
     const prefix = builtinDefs.has(id) ? '' : `/ext/${id}`
     const def = rec.def
+    const autoNotice = ['account-watch', 'wallet', 'memory-health', 'capability-notice', 'contacts', 'pet'].includes(id)
+    const sendFromModule = (fn) => autoNotice ? core.hub.runProactive(fn) : fn()
+    const timerTask = (fn, label) => {
+      const unsolicited = id === 'bili-study' || (id === 'scholar' && label === '论文速递') ||
+        (id === 'pet' && ['碎碎念', '行为大脑'].includes(label))
+      if (!unsolicited) return fn()
+      if (core.hub.isProactiveQuiet()) return
+      return core.hub.runProactive(fn)
+    }
     const api = {
       id,
       source,
@@ -237,7 +246,7 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
       },
       emit: (event, ...args) => emit(event, ...args),
       every: (ms, fn, label = '定时任务') => {
-        const t = setInterval(() => { Promise.resolve().then(fn).catch((error) => note(id, label, error)) }, Math.max(1000, Number(ms) || 60_000))
+        const t = setInterval(() => { Promise.resolve().then(() => timerTask(fn, label)).catch((error) => note(id, label, error)) }, Math.max(1000, Number(ms) || 60_000))
         t.unref?.()
         return track(() => clearInterval(t))
       },
@@ -255,8 +264,8 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
       },
       onDispose: (fn) => track(fn),
       // ---- 常用操作的捷径（都是 core 里的东西包了一层）----
-      send: (chatId, text) => core.hub.deliver(String(chatId), String(text ?? '')),
-      sendText: (chatId, text) => core.hub.sendText(String(chatId), String(text ?? '')),
+      send: (chatId, text) => sendFromModule(() => core.hub.deliver(String(chatId), String(text ?? ''))),
+      sendText: (chatId, text) => sendFromModule(() => core.hub.sendText(String(chatId), String(text ?? ''))),
       // 回某一条消息：群里以「引用回复」发出，私聊直接发
       reply: (msg, text) => core.hub.sendText(String(msg.chatId), String(text ?? ''), msg.kind === 'group' ? msg.messageId : undefined),
       isOwner: (userId) => String(userId) === String(getConfig().ownerQQ),
@@ -268,7 +277,13 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
       sendVoiceFile: (chatId, file, note) => core.hub.sendVoiceFile(String(chatId), file, note || `[${id}] 语音`),
       ask: (opts) => core.ask(typeof opts === 'string' ? { text: opts } : opts),
       think: (prompt, opts = {}) => core.hub.runSystemTurn(`ext-${id}`, opts.title || def.name || id, String(prompt), opts),
-      onebot: (action, params, opts) => core.onebot.call(action, params, opts),
+      onebot: (action, params, opts) => {
+        if (autoNotice && ['send_private_msg', 'send_group_msg', 'send_msg'].includes(action) && core.hub.isProactiveQuiet()) {
+          mlog.info('作息静默，通知只记录在本地')
+          return Promise.resolve(null)
+        }
+        return core.onebot.call(action, params, opts)
+      },
       dshTool: (tool) => { rec.dshTools.push(tool); core.bridge?.refresh(); return () => { remove(rec.dshTools, tool); core.bridge?.refresh() } },
     }
     return api

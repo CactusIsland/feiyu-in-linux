@@ -38,3 +38,9 @@ tools/bili-data/login.png
 tools/bili-data/videos/
 tools/bili-data/.venv/
 tools/bili-data/node_modules/
+
+# Application source sharing names with runtime caches
+!aurabot-src/src/purpose/
+!aurabot-src/src/modules/purpose/
+!aurabot-src/src/modules/imagegen/
+!aurabot-src/src/modules/stickers/
