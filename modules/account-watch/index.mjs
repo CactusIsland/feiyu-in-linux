@@ -17,7 +17,7 @@ const SECURITY_SENDERS = ['10000', '10010', 'qq安全中心', '腾讯', '安全�
 export default {
   id: 'account-watch',
   name: '账号监测',
-  version: '1.0.1',
+  version: '1.1.0',
   api: 1,
   description: '盯机器人号在线状态、掉线次数、安全提醒和发送速率，异常时私聊主人',
 
@@ -37,6 +37,9 @@ export default {
 
   setup(api) {
     const owner = () => String(api.config().ownerQQ || '')
+    let active = true
+    api.onDispose(() => { active = false })
+    const watching = () => active && api.settings().enabled !== false
     const file = () => {
       const dir = api.dataDir()
       mkdirSync(dir, { recursive: true })
@@ -48,7 +51,14 @@ export default {
     const save = (s) => {
       try { writeFileSync(file(), JSON.stringify(s)) } catch (error) { api.log.warn('账号监测写入失败：' + error.message) }
     }
-    const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    const dayKey = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0,10)
+    function alertSummary(item) {
+      const text = String(item?.text || '')
+      if (text.startsWith('发送太快') && item?.basis !== 'receipt') return '旧版发送统计包含模拟回复，不能据此判断真实发送速度。'
+      if (text.startsWith('收到疑似')) return '收到疑似账号安全通知，请到 QQ 客户端核实。'
+      if (text.startsWith('当前登录')) return '当前登录账号与配置不一致。'
+      return text
+    }
 
     const st = load()
     st.day = st.day || dayKey()
@@ -60,14 +70,15 @@ export default {
     st.rateWarnedAt = st.rateWarnedAt || 0
     save(st)
 
-    async function alert(text) {
-      api.log.warn('[账号监测] ' + text)
+    async function alert(text, basis = 'status') {
+      if (!watching()) return
+      api.log.warn('[账号监测] ' + alertSummary({text,basis}))
       const s = load()
-      s.alerts = [...(s.alerts || []), { at: Date.now(), text }].slice(-50)
+      s.alerts = [...(s.alerts || []), { at: Date.now(), text, basis }].slice(-50)
       save(s)
-      if (!api.settings().alertOwner) return
+      if (!api.settings().alertOwner || !owner() || !api.config().enabled || api.config().dryRun) return
       try {
-        await api.onebot('send_private_msg', { user_id: Number(owner()), message: [{ type: 'text', data: { text: '【账号提醒】' + text } }] })
+        await api.sendText('private:' + owner(), '【账号提醒】' + text)
       } catch (error) {
         api.log.debug('提醒主人失败：' + error.message)
       }
@@ -75,17 +86,19 @@ export default {
 
     // 安全类消息
     api.on('message', async (msg) => {
-      if (!msg) return false
+      if (!watching() || !msg || msg.simulated) return false
       const who = String(msg.nickname || '') + ' ' + String(msg.userId || '')
       const hit = SECURITY_SENDERS.some((s) => who.toLowerCase().includes(s)) ||
         /(异地登录|异常登录|安全提醒|需要验证|人脸|冻结|解封|限制登录|账号异常)/.test(String(msg.text || ''))
-      if (hit) alert('收到疑似安全消息：' + who.trim() + ' → ' + String(msg.text || '').slice(0, 120))
+      if (hit) alert('收到疑似账号安全通知，请到 QQ 客户端核实。')
       return false
     })
 
-    // 发送速率
-    api.on('send', (message) => {
+    // 只统计真实网关确认过的消息，改写前的 send 事件还可能被捕获、拦截或丢弃。
+    api.on('onebot/sent', () => {
+      if (!watching()) return
       const s = load()
+      s.sentByMinute ||= {}
       const key = String(Math.floor(Date.now() / 60000))
       s.sentByMinute[key] = (s.sentByMinute[key] || 0) + 1
       const keys = Object.keys(s.sentByMinute).sort().slice(-10)
@@ -95,15 +108,15 @@ export default {
       if (now === limit && Date.now() - (s.rateWarnedAt || 0) > 10 * 60_000) {
         s.rateWarnedAt = Date.now()
         save(s)
-        alert(`发送太快：这一分钟已经 ${now} 条，注意风控`)
+        alert(`发送太快：这一分钟已经 ${now} 条，注意风控`, 'receipt')
         return undefined
       }
       save(s)
       return undefined
     })
 
-    let timer = null
     async function check() {
+      if (!watching()) return
       const s = load()
       const today = dayKey()
       if (s.day !== today) {
@@ -120,9 +133,11 @@ export default {
       } catch (error) {
         online = false
       }
+      if (!watching()) return
       if (online) {
         try {
           const info = await api.onebot('get_login_info', {})
+          if (!watching()) return
           const uid = String(info?.user_id || '')
           const want = String(api.config().botQQ || '')
           const s2 = load()
@@ -133,6 +148,7 @@ export default {
           }
         } catch (error) {}
       }
+      if (!watching()) return
       const next = load()
       if (online) {
         if (next.offlineSince) {
@@ -152,24 +168,21 @@ export default {
       save(next)
     }
 
-    const startLoop = () => {
-      if (timer) clearInterval(timer)
-      const mins = Math.max(1, Number(api.settings().checkMinutes || 5))
-      timer = setInterval(() => { check().catch((error) => api.log.debug('检查在线失败：' + error.message)) }, mins * 60_000)
-      check().catch(() => {})
-    }
-    startLoop()
+    const mins = Math.max(1, Number(api.settings().checkMinutes || 5))
+    api.every(mins * 60_000, check, '账号在线检查')
+    check().catch(() => {})
 
     api.command({
       name: '账号',
       desc: '看机器人号今天掉线几次、最近有没有安全提醒',
-      run: async () => {
+      run: async (_arg, msg) => {
+        if (!owner() || msg?.kind !== 'private' || String(msg.userId) !== owner() || msg.chatId !== 'private:' + owner()) return '请在主人私聊使用。'
         const s = load()
         const mins = s.offlineSince ? Math.round((Date.now() - s.offlineSince) / 60000) : 0
         return [
           `今天离线 ${s.offlineCount || 0} 次`,
           s.offlineSince ? `当前离线中，已 ${mins} 分钟` : '当前在线',
-          s.alerts?.length ? `最近提醒：${s.alerts.slice(-1)[0].text.slice(0, 60)}` : '没有安全提醒',
+          s.alerts?.length ? `最近提醒：${alertSummary(s.alerts.at(-1)).slice(0, 60)}` : '没有安全提醒',
         ].join('；')
       },
     })
@@ -183,7 +196,7 @@ export default {
         offlineMinutes: s.offlineSince ? Math.round((Date.now() - s.offlineSince) / 60000) : 0,
         lastOfflineMinutes: s.lastOfflineMinutes || 0,
         lastOnlineAt: s.lastOnlineAt || 0,
-        alerts: (s.alerts || []).slice(-10),
+        alerts: (s.alerts || []).slice(-10).map(a => ({at:a.at, text:alertSummary(a)})),
       }
     })
 

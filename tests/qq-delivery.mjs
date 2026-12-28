@@ -59,6 +59,8 @@ function fixture() {
 const chat='private:1'
 {
   const {hub,hooks,state,history,activity,outcomes,calls,cfg}=fixture()
+ await hub.deliver(chat,'单独模拟，不需要外层捕获',{simulate:true})
+ check([calls.length,history.length,activity.length],[0,0,0],'simulated delivery is always captured')
   outcomes.push('error',null,{})
   for (let i=0;i<3;i++) check((await hub.deliver(chat,'不应记录')).status,'failed','failure and missing message id')
   check([history.length, activity.length, hub.lastBotToOwner.at],[0,0,0],'no phantom output')

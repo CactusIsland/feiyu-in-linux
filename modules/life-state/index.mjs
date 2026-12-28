@@ -358,22 +358,22 @@ export default {
     api.command({
       name: '喂饭',
       desc: '喂她一顿白米饭；会降饥饿、回精力，可能发一张吃白饭 GIF',
-      run: async (arg, msg) => feed(msg?.chatId),
+      run: async (arg, msg) => msg?.simulated ? '模拟测试不会实际喂饭。' : feed(msg?.chatId),
     })
     api.command({
       name: '睡觉',
       desc: '让她去睡',
-      run: async (arg, msg) => sleep(msg?.chatId),
+      run: async (arg, msg) => msg?.simulated ? '模拟测试不会改变作息。' : sleep(msg?.chatId),
     })
     api.command({
       name: '小睡',
       desc: '/小睡 20分钟，暂停主动活动，到点按作息恢复。只在主人私聊使用',
-      run: nap,
+      run: (arg, msg) => msg?.simulated ? '模拟测试不会改变作息。' : nap(arg, msg),
     })
     api.command({
       name: '起床',
       desc: '让她起床',
-      run: async (arg, msg) => wake(msg?.chatId),
+      run: async (arg, msg) => msg?.simulated ? '模拟测试不会改变作息。' : wake(msg?.chatId),
     })
 
     api.route('/state', async () => ({ ok: true, ...currentState(), nextWakeAt: nextWakeAt(), labels: label(), sleepWindow: [cfg().sleepStart, cfg().sleepEnd] }))

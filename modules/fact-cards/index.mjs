@@ -459,6 +459,7 @@ export default {
         required: ['entity_name', 'slot'],
         execute: async ({ entity_name, slot, value = '', action = 'replace', scope = 'owner' }) => {
           if (!authorized(where)) return {ok:false,message:'当前记忆关闭或会话不匹配。'}
+          if (where.sessionId === 'sim') return {ok:false,message:'模拟测试不会改动真实的事实卡。'}
           const en = String(entity_name || '').trim()
           const entity = /^(主人|我|owner)$/i.test(en) ? 'owner' : /^(自己|大肥鱼|self)$/i.test(en) ? 'self' : `person:${en}`
           if (action === 'expire') {

@@ -82,7 +82,7 @@ const fromUser = (row) => Boolean(row?.uid) || !isBot(row?.who)
 export default {
   id: 'continuity',
   name: '连续性纸条',
-  version: '1.2.0',
+  version: '1.2.1',
   api: 1,
   description: '跨天纸条；主人私聊用 /接上 或问“刚才聊到哪了”，可接着上个话题聊',
 
@@ -369,6 +369,7 @@ export default {
 
     function resume(msg, recentOnly) {
       if (!ownerChat(msg)) return '“接上”只在主人私聊里使用。'
+      if (msg.simulated) return '模拟测试不会读取或更改真实的接续话题。'
       releaseResume?.()
       expireResume()
       if (!api.settings().enabled) return '连续性纸条已关闭。'
@@ -390,7 +391,7 @@ export default {
     })
 
     api.on('message', async (msg) => {
-      if (!ownerChat(msg) || !api.settings().enabled || !resumeQuestion(msg.text)) return false
+      if (msg?.simulated || !ownerChat(msg) || !api.settings().enabled || !resumeQuestion(msg.text)) return false
       if (msg.replyId || ['images', 'records', 'stickers', 'files', 'forwards'].some((k) => msg[k]?.length)) return false
       const reply = resume(msg, /刚[才刚]/u.test(msg.text))
       const held = pending

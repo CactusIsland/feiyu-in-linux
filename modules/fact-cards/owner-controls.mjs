@@ -12,6 +12,7 @@ export function installOwnerCommands(api,{load,save,normalizeSlot,validSlots,ups
     const id=String(cfg.ownerQQ||'')
     if (!id||msg?.kind!=='private'||String(msg.userId||'')!==id||msg.chatId!=='private:'+id) return '请在主人私聊中使用。'
     if (api.settings().enabled===false || cfg.memory?.enabled===false) return '记忆功能已关闭。'
+    if (msg.simulated) return '模拟测试不会读取或修改真实的个人事实卡。'
     try {return run(String(arg||'').trim())}
     catch {return '暂时读不到完整档案，没改动原文件。'}
   }})

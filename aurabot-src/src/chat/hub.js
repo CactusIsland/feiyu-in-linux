@@ -588,7 +588,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     // 扩展模块最后改一次（加签名、过滤敏感词、转发到别处……）；返回 null 就不发
     if (hooks?.send) {
       try {
-        const next = await hooks.send(message, { chatId, note, force })
+        const next = await hooks.send(message, { chatId, note, force, simulated: !!captureStore.getStore() })
         if (next === null) { log.info(`扩展模块拦下了 → ${chatId}：${note}`); return skippedSend() }
         if (Array.isArray(next)) message = next
       } catch (error) {
@@ -845,6 +845,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   /** 一轮回复落地：拆条、语音、表情。 */
   const runProactive = (fn, proactive = true) => outbound.run({ proactive }, fn)
   async function deliver(chatId, text, opts = {}) {
+    if (opts.simulate && !captureStore.getStore()) return captureStore.run([], () => deliver(chatId, text, opts))
     const cfg = getConfig()
     const proactive = opts.proactive || outbound.getStore()?.proactive
     if (!opts.simulate && suppressed(chatId, proactive)) return receipt('skipped', { skipped: 1, reason: 'quiet' })
@@ -2135,6 +2136,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     recentMedia: (chatId, userId) => recentMedia.get(chatId, userId),
     stickerOf,
     capture,
+    isCapturing: () => !!captureStore.getStore(),
     simulateTurn,
     onMessage,
     onPoke,

@@ -23,6 +23,8 @@ export interface Message {
   /** 在群里的身份：owner / admin / member，私聊是空串 */
   role: string
   messageId: string
+  /** 面板模拟输入不应写入真实会话、记忆或告警。 */
+  simulated?: boolean
   text: string
   /** @ 了她 */
   mentioned: boolean
@@ -108,7 +110,7 @@ export interface Events {
   /** 拆好的每一条（已经决定了哪条发语音、配不配表情）：返回新数组改写，null 不发 */
   'reply/items': (items: ReplyItem[], info: { chatId: ChatId; text: string; userText: string }) => ReplyItem[] | null | void | Promise<ReplyItem[] | null | void>
   /** 最终发给 QQ 的消息段（所有发送都经过这里，包括命令回复、模块发的）：返回新数组改写，null 不发 */
-  send: (message: Segment[], info: { chatId: ChatId; note: string; force: boolean }) => Segment[] | null | void | Promise<Segment[] | null | void>
+  send: (message: Segment[], info: { chatId: ChatId; note: string; force: boolean; simulated: boolean }) => Segment[] | null | void | Promise<Segment[] | null | void>
   /** 群里这条消息她回不回：返回对象覆盖决定，比如 { reply: true, mode: 'must' }（返回 null 无效，等于不改） */
   'group/decide': (decision: GroupDecision, info: { msg: Message; policy: any; recentTexts: string[]; memScore: number }) => Partial<GroupDecision> | void | Promise<Partial<GroupDecision> | void>
   /** 交给她的内容（[{ type: 'text', text }, { type: 'image', ... }]）：返回新数组改写，null 这次不交给她 */
@@ -126,6 +128,8 @@ export interface Events {
   /** 所有原始 OneBot 事件（只看，不管白名单） */
   onebot: (event: any) => void
   'onebot/state': (state: string) => void
+  /** 每次已获得消息编号的真实 OneBot 消息，仅含动作名。 */
+  'onebot/sent': (info: { action: string }) => void
   config: (cfg: any, before: any) => void
   'module/start': (id: string) => void
   'module/stop': (id: string) => void

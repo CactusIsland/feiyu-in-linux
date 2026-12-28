@@ -217,6 +217,7 @@ api.on('reply/items', (items) => [...items, { kind: 'text', value: '—— 大�
 | `activity` | `{ kind: 'in' \| 'out', chatId, userId, nickname, text, reply, direct, owner }` | 收到的消息 / 她发出去的话（只看不拦） |
 | `onebot` | 原始 OneBot 事件 | **所有**事件：消息、加群、退群、撤回、好友申请、戳一戳……（只看不拦；不管白名单） |
 | `onebot/state` | `'connected'` 等 | QQ 网关连上 / 断开 |
+| `onebot/sent` | `{ action }` | 收到 QQ 消息编号后记录一次。模拟、被拦截、失败和空回执不会触发。只给出动作名 |
 | `config` | `新配置, 旧配置` | 配置改了 |
 | `module/start` / `module/stop` | 模块 id | 有模块启动 / 停下 |
 | `song/sung` | `{ title, chatId }` | 翻唱模块唱完一首 |
@@ -342,7 +343,8 @@ return function Panel({ settings, save, toast }) {
 - **模拟一条消息**：选你是主人还是别人、私聊还是群聊，写一句话，看它会被哪个模块接管、命令回了什么；再写一句「她的回复」，看经过各个模块改写后最后会发出去什么
 - 你的模块加的 `/命令` 在模拟里**会执行**（看 `run` 回了什么）
 - **调用工具**：选一个工具、填参数（JSON），直接调用，看返回值
-- 这期间**发出去的消息只截下来显示，不会真发到 QQ**。但模块直接调 `api.onebot(...)` 的操作（禁言、发空间……）不在此列，是真的会执行的
+- 普通发送会被截取到面板，模拟期间直接通过宿主 `api.onebot(...)` 调用发送、上传或管理操作也会拒绝。读取请求仍可使用。扩展自己发起的网络请求和本地文件改动不在此范围，测试优先使用只读命令。
+- `message` 事件与扩展命令的 `msg.simulated` 和 `send` 的 `info.simulated` 标明模拟场景。`send` 位于实际投递之前，可用于过滤内容。统计实际发送次数请使用 `onebot/sent`。
 - 内置命令（`/off` 这些会改设置的）模拟里不执行
 
 ## 内部源码

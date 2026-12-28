@@ -543,14 +543,16 @@ export default {
 
     /* ---------------- 工具 ---------------- */
     function ownerTool(def) {
-      const builder = ({ chat, level }) => {
+      const builder = ({ chat, level, sessionId }) => {
         if (level === 'chat' || !ownerPrivate(chat)) return []
         return api.defineTool({
           ...def,
           // 生成期间可能切换主人或重载模块，执行前再检查一次。
-          execute: (args, exec) => ownerPrivate(chat)
-            ? def.execute(args, exec)
-            : { ok: false, message: '请在当前主人私聊里操作小家。' },
+          execute: (args, exec) => {
+            if (!ownerPrivate(chat)) return { ok: false, message: '请在当前主人私聊里操作小家。' }
+            if (sessionId === 'sim' && def.name === 'room_act') return { ok: false, message: '模拟测试不会实际操作小家。' }
+            return def.execute(args, exec)
+          },
         })
       }
       builder.declaredToolName = def.name
@@ -611,6 +613,7 @@ export default {
         desc: '主人私聊 · ' + desc,
         run: async (arg, msg) => {
           if (!ownerPrivate(msg)) return '请在主人私聊里查看或操作小家。'
+          if (msg.simulated && (name === '桌宠' || name === '口味')) return '模拟测试不会实际操作小家。'
           return run(String(arg || '').trim())
         },
       })

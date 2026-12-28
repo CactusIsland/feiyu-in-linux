@@ -22,9 +22,11 @@ export class OneBotError extends Error {
  * @param {() => {httpUrl:string, wsUrl:string, httpToken:string, wsToken:string}} o.endpoint 每次连接时现取
  * @param {(event: object) => void} o.onEvent
  * @param {(state: string, detail?: string) => void} [o.onState]
+ * @param {() => boolean} [o.isCapturing] Whether the current async call is a simulator run.
+ * @param {(info: {action: string}) => void} [o.onSent] Fires only for confirmed QQ message receipts.
  * @param {{info:Function, warn:Function, debug:Function}} o.log
  */
-export function createOneBotClient({ endpoint, onEvent, onState, log, retryDelays = RETRY_DELAYS }) {
+export function createOneBotClient({ endpoint, onEvent, onState, isCapturing, onSent, log, retryDelays = RETRY_DELAYS }) {
   let ws = null
   let stopped = true
   let timer = null
@@ -76,6 +78,10 @@ export function createOneBotClient({ endpoint, onEvent, onState, log, retryDelay
   }
 
   async function call(action, params = {}, { timeoutMs = 30000, retries = retryDelays.length } = {}) {
+    // The normal send path is captured in the hub. Plugins can also call OneBot directly.
+    if (isCapturing?.() && !/^(?:get_[a-z0-9_]+|can_send_image|can_send_record)$/.test(action)) {
+      throw new OneBotError(action, { message: '模拟模式不执行 QQ 写操作' })
+    }
     const ep0 = endpoint()
     // 压根没配网关：立即失败，别让调用方白等重试（查群名之类的会立刻回退）
     if (!ep0.httpUrl && !ep0.wsUrl) {
@@ -84,7 +90,13 @@ export function createOneBotClient({ endpoint, onEvent, onState, log, retryDelay
     let lastError = null
     for (let i = 0; i <= retries; i++) {
       try {
-        return await callOnce(action, params, timeoutMs, retries > 0)
+        const result = await callOnce(action, params, timeoutMs, retries > 0)
+        if (/^send_(?:(?:group|private)_)?(?:forward_)?msg$/.test(action) &&
+          result?.message_id != null && String(result.message_id).trim()) {
+          // Observability failures must never cause a duplicate send.
+          try { onSent?.({ action })?.catch?.(() => {}) } catch {}
+        }
+        return result
       } catch (error) {
         lastError = error
         // 业务错误（比如没权限、参数不对）重试也没用

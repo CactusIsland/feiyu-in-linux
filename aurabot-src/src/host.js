@@ -167,6 +167,8 @@ export function apply(ctx) {
   }
   const onebot = createOneBotClient({
     endpoint,
+    isCapturing: () => hub?.isCapturing?.() === true,
+    onSent: (info) => mods?.emit('onebot/sent', info),
     log: logger.child('onebot'),
     onState: (s, d) => {
       onebotState = s
@@ -952,7 +954,7 @@ export function apply(ctx) {
     return openFolder(id ? join(mods.dir(), id) : mods.dir())
   })
   // 模拟测试：不用上 QQ 就能试模块。发出去的消息只截下来给面板看，不真发
-  // （模块直接调 api.onebot(...) 的操作不在此列，是真的会执行的）
+  // OneBot 写操作也会拦截。扩展自身的本地更改和第三方服务仍需单独处理。
   const simChat = (b) => {
     const owner = b.as !== 'other'
     const userId = owner ? cfg.ownerQQ : '10001'
@@ -969,6 +971,7 @@ export function apply(ctx) {
     const steps = []
     const msg = { ...chat, nickname: owner ? cfg.ownerName || '主人' : '路人', role: '', messageId: 'sim', text, mentioned: Boolean(b.mentioned), replyId: '', images: [], stickers: [], records: [], forwards: [], raw: { simulated: true } }
     const { sent } = await hub.capture(async () => {
+      msg.simulated = true
       if (text) {
         const cmd = owner && /^\s*[/／]/.test(text) ? parseCommand(text, mods.commands()) : null
         if (cmd && cmd.ext) {

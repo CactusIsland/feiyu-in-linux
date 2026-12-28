@@ -248,7 +248,7 @@ journalctl -u dsh-web -n 50 --no-pager
 tail -n 50 /var/log/napcat.log
 ```
 
-先保持 `enabled=false`、`dryRun=true`。总开关关闭时网关不会连接。可以在本机 DSH 的 Aurabot 扩展模拟测试中选择主人私聊，输入只读命令 `/鱼助手`，查看捕获的回复。模拟会实际执行扩展命令，请避开写操作和直接调用网关的工具。
+先保持 `enabled=false`、`dryRun=true`。总开关关闭时网关不会连接。可以在本机 DSH 的 Aurabot 扩展模拟测试中选择主人私聊，输入只读命令 `/鱼助手`，查看捕获的回复。模拟期间宿主会拦截 OneBot 写操作，并将回复留在面板。扩展自身仍可能修改本地文件或调用外部服务，应选择只读命令。
 
 确认账号、白名单、模型和收件人后，再决定是否开启真实收发。只测试私聊时建议先关闭 `diary.enabled` 和 `qzoneSocial.enabled`，避免自动发空间日记、点赞或评论。真实 QQ 上的主人斜杠命令即使在 `dryRun=true` 时也可能发送回复。
 

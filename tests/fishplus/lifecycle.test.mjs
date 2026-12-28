@@ -86,6 +86,8 @@ test('非主人聊天既不混入其他群文字，也不会得到受保护的�
   const owner={kind:'private',userId:'owner',chatId:'private:owner'}
   const external={...group,groupId:'b',chatId:'group:b'}
   setup('shared-context')
+ handlers.message({...external,simulated:true,text:'模拟输入不能留到真实会话'})
+ assert.doesNotMatch(handlers.context({chat:owner})||'',/模拟输入/)
   handlers.message({...external,text:'别处群里的合成内容'})
   assert.doesNotMatch(handlers.context({chat:group}),/别处群里/)
   assert.match(handlers.context({chat:owner}),/别处群里/)

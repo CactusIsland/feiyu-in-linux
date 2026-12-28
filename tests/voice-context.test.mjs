@@ -138,6 +138,18 @@ test('群聊、他人私聊、后台任务和身份不匹配的消息不能读�
   assert.equal(t.tools(owner, 'chat').length, 0)
   assert.equal(t.host.use('life-state').isAsleep(), false)
 })
+test('模拟的吃饭、睡觉和移动只显示提示，不改真实身体和小家',async()=>{
+  const t=await fixture()
+  const life=t.host.use('life-state')
+  const original=JSON.stringify([life.state(),life.mealHistory(),(await t.request('state')).room])
+  for(const name of ['喂饭','睡觉','小睡','起床','桌宠','口味']) {
+    const answer=await t.command(name,'睡觉',{...owner,simulated:true})
+    assert.match(answer,/模拟/)
+  }
+  const act=t.host.buildTools({chat:owner,level:'full',sessionId:'sim'}).find(x=>x.name==='room_act')
+  assert.equal((await act.execute({action:'feed',text:'米饭'})).ok,false)
+  assert.equal(JSON.stringify([life.state(),life.mealHistory(),(await t.request('state')).room]),original)
+})
 
 test('更换绑定或热重载后旧工具不能继续执行，新绑定可正常操作', async () => {
   const t = await fixture()

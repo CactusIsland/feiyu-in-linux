@@ -135,6 +135,13 @@ test('群聊、他人私聊、系统任务、错配账号均拒绝，且不读�
   assert.doesNotMatch(await f.resume(),/星空/)
   assert.equal(f.context(),'')
 })
+test('模拟接续既不输出真实话题，也不会覆盖正在等待确认的真实话题',async()=>{
+ const f=fixture({rows:[row('蓝莓怎样冷藏')]})
+ await f.natural()
+ assert.doesNotMatch(await f.resume({...owner,simulated:true}),/蓝莓/)
+ f.prompt()
+ assert.match(f.context(),/蓝莓怎样冷藏/)
+})
 test('精准接续仅在本人确认的下一轮、匹配会话一次生效，不写用户消息',async()=>{
   const f=fixture({rows:[row('蓝莓怎样冷藏')]})
   await f.natural()

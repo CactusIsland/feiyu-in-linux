@@ -15,7 +15,7 @@ const LINE_CHARS = 42
 export default {
   id: 'shared-context',
   name: '共享上下文',
-  version: '1.1.0',
+  version: '1.1.1',
   api: 1,
   description: '只有主人私聊能参考其他会话的近期摘要，群之间不自动传递聊天原文',
   defaults: { maxChars: 420 },
@@ -40,7 +40,7 @@ export default {
     }
 
     api.on('message', (msg) => {
-      if (!msg || !msg.text) return false
+      if (!msg || msg.simulated || !msg.text) return false
       const s = load()
       s.items.push({ at: Date.now(), chatId: msg.chatId, label: labelOf(msg), text: short(msg.text) })
       if (s.items.length > MAX_ITEMS) s.items = s.items.slice(-MAX_ITEMS)

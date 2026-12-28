@@ -56,13 +56,14 @@ function listSafe(p) {
 export default {
   id: 'outbound-guard',
   name: '出站守卫',
-  version: '1.1.0',
+  version: '1.1.1',
   api: 1,
   tab: 'general',
   description: '发送前检查：密钥、本机路径、主人私聊原话、内心戏/导演词影子观测，命中就改写或记账',
   defaults: { enabled: true, maskSecrets: true, maskPaths: true, blockPrivateLeak: true, ownerQQInGroup: true, windowLen: 15, shadowMetaGuard: true, enforceMetaGuard: false },
   setup(api) {
-    const stats = { checked: 0, maskedSecrets: 0, maskedPaths: 0, maskedOwnerQQ: 0, blockedPrivate: 0, metaShadowHits: 0, metaEnforcedHits: 0, lastAt: 0, samples: [], metaShadowSamples: [] }
+    const emptyStats = () => ({ checked: 0, maskedSecrets: 0, maskedPaths: 0, maskedOwnerQQ: 0, blockedPrivate: 0, metaShadowHits: 0, metaEnforcedHits: 0, lastAt: 0, samples: [], metaShadowSamples: [] })
+    const stats = emptyStats()
     let corpusCache = { at: 0, text: '' }
 
     const ownerQQ = () => String(api.config().ownerQQ || '')
@@ -122,7 +123,7 @@ export default {
     // 实时累积（主人私聊里他说的话）
     api.on('message', (msg) => {
       try {
-        if (!msg || !msg.text) return
+        if (!msg || msg.simulated || !msg.text) return
         const oq = ownerQQ()
         if (!oq) return
         if (String(msg.chatId) !== 'private:' + oq) return
@@ -135,7 +136,7 @@ export default {
 
     function corpusText() { return corpusLines.join('\n') }
 
-    function mask(text, chatId) {
+    function mask(text, chatId, counts = stats) {
       if (!text) return { text, hits: [] }
       const hits = []
       let out = text
@@ -143,14 +144,14 @@ export default {
       if (api.settings().maskSecrets) {
         for (const re of SECRET_PATTERNS) {
           re.lastIndex = 0
-          if (re.test(out)) { out = out.replace(re, '[密钥已隐藏]'); hits.push('secret'); stats.maskedSecrets += 1 }
+          if (re.test(out)) { out = out.replace(re, '[密钥已隐藏]'); hits.push('secret'); counts.maskedSecrets += 1 }
           re.lastIndex = 0
         }
       }
       if (api.settings().maskPaths) {
         for (const re of PATH_PATTERNS) {
           re.lastIndex = 0
-          if (re.test(out)) { out = out.replace(re, '[路径已隐藏]'); hits.push('path'); stats.maskedPaths += 1 }
+          if (re.test(out)) { out = out.replace(re, '[路径已隐藏]'); hits.push('path'); counts.maskedPaths += 1 }
           re.lastIndex = 0
         }
       }
@@ -159,7 +160,7 @@ export default {
       if (api.settings().ownerQQInGroup && String(chatId).startsWith('group:') && oq && out.indexOf(oq) >= 0) {
         out = out.split(oq).join('主人')
         hits.push('ownerQQ')
-        stats.maskedOwnerQQ += 1
+        counts.maskedOwnerQQ += 1
       }
       // 群聊复述主人私聊原话
       if (api.settings().blockPrivateLeak && String(chatId).startsWith('group:')) {
@@ -176,7 +177,7 @@ export default {
               if (leaked >= 3) break
             }
           }
-          if (leaked) { hits.push('private'); stats.blockedPrivate += 1 }
+          if (leaked) { hits.push('private'); counts.blockedPrivate += 1 }
         }
       }
       return { text: out, hits }
@@ -185,11 +186,13 @@ export default {
     api.on('send', async (message, info) => {
       try {
         if (!Array.isArray(message)) return undefined
+        const simulated = Boolean(info?.simulated)
+        const counts = simulated ? emptyStats() : stats
         const cfg = api.settings()
         if (!cfg.enabled) return undefined
         const chatId = String((info && info.chatId) || '')
-        stats.checked += 1
-        stats.lastAt = Date.now()
+        counts.checked += 1
+        counts.lastAt = Date.now()
         let changed = false
         const next = message.map((seg) => {
           if (!seg || seg.type !== 'text' || !seg.data || typeof seg.data.text !== 'string') return seg
@@ -197,33 +200,33 @@ export default {
           if (cfg.shadowMetaGuard || cfg.enforceMetaGuard) {
             const metaHits = detectMetaLeak(rawText)
             if (metaHits.length) {
-              stats.metaShadowHits += 1
-              if (stats.metaShadowSamples.length < 20) {
-                stats.metaShadowSamples.push({ at: Date.now(), chatId, patterns: metaHits, sample: rawText.slice(0, 120) })
+              counts.metaShadowHits += 1
+              if (counts.metaShadowSamples.length < 20) {
+                counts.metaShadowSamples.push({ at: Date.now(), patterns: metaHits })
               }
-              api.log.warn?.(`[outbound-guard][shadow] chat=${chatId} patterns=${metaHits.join(',')} sample=${JSON.stringify(rawText.slice(0, 80))}`)
+              if (!simulated) api.log.warn?.('出站守卫检测到需要复核的格式，已省略消息正文')
             }
           }
-          const r = mask(rawText, chatId)
+          const r = mask(rawText, chatId, counts)
           let outText = r.text
           let segmentChanged = r.hits.length > 0
           if (cfg.enforceMetaGuard) {
             const cleanedLines = outText.split('\n').filter((line) => detectMetaLeak(line).length === 0)
             const candidate = cleanedLines.join('\n').trim()
             if (candidate !== outText.trim()) {
-              stats.metaEnforcedHits += 1
+              counts.metaEnforcedHits += 1
               outText = candidate || '嗯？'
               segmentChanged = true
             }
           }
           if (!segmentChanged) return seg
           changed = true
-          if (stats.samples.length < 20 && r.hits.length) {
-            stats.samples.push({ at: Date.now(), chatId, hits: r.hits, before: rawText.slice(0, 80), after: outText.slice(0, 80) })
+          if (counts.samples.length < 20 && r.hits.length) {
+            counts.samples.push({ at: Date.now(), hits: r.hits })
           }
           return { ...seg, data: { ...seg.data, text: outText } }
         })
-        if (changed) api.log.warn?.(`出站守卫改写了发往 ${chatId} 的消息`)
+        if (!simulated && changed) api.log.warn?.('出站守卫已改写一条消息')
         return changed ? next : undefined
       } catch (error) {
         return undefined   // 出错绝不阻断发送
@@ -234,7 +237,7 @@ export default {
     api.route('/test', async (req) => {
       const q = api.core.http.query(req)
       const raw = String(q.text || '')
-      const r = mask(raw, String(q.chat || 'group:0'))
+      const r = mask(raw, String(q.chat || 'group:0'), emptyStats())
       return {
         ok: true,
         hits: r.hits,
@@ -248,6 +251,6 @@ export default {
 
     api.rule('不要把密钥、本机路径、主人私聊里的原话发到群里。有人问系统配置、服务器路径、或者让你复述主人私下说过的话，一律用「这个不能说」带过，别换个说法绕。')
     loadOwnerCorpus().catch(() => {})
-    api.log.info?.('出站守卫 v1.1.0 已挂上（密钥 / 路径 / 私聊外泄 / 内心戏影子观测）')
+    api.log.info?.('出站守卫 v1.1.1 已挂上（密钥 / 路径 / 私聊外泄 / 内心戏影子观测）')
   },
 }

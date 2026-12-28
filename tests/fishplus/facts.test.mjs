@@ -27,6 +27,19 @@ beforeEach(()=>{
 })
 after(()=>rmSync(root,{recursive:true,force:true}))
 
+test('面板模拟不会读写真实的个人卡片',async()=>{
+ service.upsertCard({slot:'城市',value:'杭州',evidenceId:'paper'})
+ const sim={...chat,simulated:true}
+ for(const name of ['更正记忆','记忆卡','撤回更正']){
+  const result=await cmd[name]('城市=苏州',sim)
+  assert.match(result,/模拟/)
+  assert.doesNotMatch(result,/杭州/)
+ }
+ const tool=mocks.t({chat,level:'full',sessionId:'sim'})
+ assert.equal((await tool.execute({entity_name:'主人',slot:'所在城市',value:'苏州'})).ok,false)
+ assert.equal(current().value,'杭州')
+})
+
 test('主人的更正立即覆盖旧说法，保留来源，可以按编号撤回一次',async()=>{
   service.upsertCard({slot:'城市',value:'杭州',evidenceId:'paper'})
   const before=current().id
