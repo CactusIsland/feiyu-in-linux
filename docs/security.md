@@ -27,7 +27,7 @@
 
 - DSH 只监听 `127.0.0.1:5043`。
 - NapCat HTTP/WS/WebUI 只监听 `127.0.0.1:3000/3001/6099`。
-- Caddy 只暴露 `/panel/*`，其他路径 404；`admin off`。
+- Caddy 转发 `/panel/*` 和 `/room/*`，其他路径 404；`admin off`。
 - UFW 默认拒绝，只开 22/443；不要开 3000/3001/5043/6099/2019。
 - 面板可继续收紧为 WireGuard/Tailscale 内网访问，或只允许固定来源 IP。
 

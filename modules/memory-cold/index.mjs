@@ -106,7 +106,7 @@ function cosine(a, b) {
 export default {
   id: 'memory-cold',
   name: '冷记忆库',
-  version: '1.0.3',
+  version: '1.1.0',
   api: 1,
   description: '淡出热记忆的事先冷存一份（含 14 天 event 下沉），统一共享 retention，供 memory_search 与 cue-recall 检索',
 
@@ -450,7 +450,7 @@ export default {
     api.later(60_000, scan)
     api.on('module/start', (id) => { if (String(id) === 'memory') { try { scan() } catch (error) {} } })
     scan()
-    api.log.info('冷记忆库 v1.0.2 已挂上（双字向量严格匹配 + 路由本机权限校验）')
+    api.log.info('冷记忆库 v1.1.0 已挂上（双字向量严格匹配 + 路由本机权限校验）')
 
     return { archiveMemory, scan, search, searchStructured, stats }
   },

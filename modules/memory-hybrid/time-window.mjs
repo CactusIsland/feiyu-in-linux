@@ -117,9 +117,10 @@ export function planRecall(query,now=Date.now()) {
   until=Math.min(until,now+1)
   if (until<=from) return {error:'这个时段还没到，不能拿过去的记录来补。'}
   const topic=(q.slice(0,hit.index)+' '+right.slice(part?.[0].length||0))
-    .replace(/(?:我们|咱俩|我俩|你和我|我和你)?(?:聊过|聊了|说起|说的|说过|提到过?|提过)(?:的|什么|啥|哪些事)?/gu,' ')
+    .replace(/(?:(?:我们|咱俩|我俩|你和我|我和你|咱们|我|你)\s*)?(?:聊过|聊了|说起|说的|说过|提到过?|提过)(?:的|什么|啥|哪些事)?/gu,' ')
     .replace(/(?:你?还?记不记得|你?还记得|记得吗|回忆一下|帮我找一下)/gu,' ')
     .replace(/^[的，。？\s]+/gu,'').trim()
-  return {from,until,label:localStamp(from).slice(0,10)+(slot?' '+slot:'')+
+  const dateClause=term+(weekdayRange?.[0]||'')+(part?.[0]||'')
+  return {from,until,dateClause,label:localStamp(from).slice(0,10)+(slot?' '+slot:'')+
       (until-from>DAY?' 至 '+localStamp(until-1).slice(0,10):''), topic}
 }

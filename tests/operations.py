@@ -27,7 +27,8 @@ def execute(script, cwd, **settings):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
                DSH_HOME="dsh", STATE="guard.state", RESTART_LOG="restarts",
                LOCK_FILE="guard.lock", NAPCAT_TOKEN_FILE="stub",
-               BACKUP_DIR="archive", COOLDOWN="1800", **settings)
+               BACKUP_DIR="archive", COOLDOWN="1800", FISH_CHECK_ASR="1", FISH_CHECK_LLM="1",
+               FISH_REQUIRED_DBS="memewiki/memes.db,memory-hybrid/hybrid.db,message-index/messages.db", **settings)
     for name in ["BASH_ENV","ENV"]:
         env.pop(name,None)
     (cwd/"mock.sh").write_bytes(script.encode())
@@ -85,7 +86,7 @@ urllib.request.urlopen=fake_open
     base=cwd/"dsh/plugins-data/aurabot"
     life=base/"modules-data/life-state/state.json"
     life.parent.mkdir(parents=True)
-    (base/"config.json").write_text('{"ownerQQ":"1"}')
+    (base/"config.json").write_text('{"ownerQQ":"1","enabled":true,"dryRun":false}')
     (cwd/"stub").write_text("local-fixture")
     pending=cwd/"guard.state.pending"
     def run(mode, hour, asleep=False, gw="connected", ack="yes"):
@@ -104,6 +105,13 @@ urllib.request.urlopen=fake_open
     assert len(json.loads(pending.read_text(encoding="utf8")))==3
     rc,out=run("ok",10,asleep=True)
     assert rc==0 and "guard deferred" in out and not (cwd/"sent").exists(),out
+    (base/"config.json").write_text('{"ownerQQ":"1","enabled":true,"dryRun":true}')
+    rc,out=run("ok",10)
+    assert rc==0 and "notify=deferred" in out and not (cwd/"sent").exists(),out
+    (base/"config.json").write_text('{"ownerQQ":"1","enabled":false,"dryRun":false}')
+    rc,out=run("ok",10)
+    assert rc==0 and "notify=deferred" in out and not (cwd/"sent").exists(),out
+    (base/"config.json").write_text('{"ownerQQ":"1","enabled":true,"dryRun":false}')
     rc,out=run("ok",10,ack="no")
     assert rc==1 and "notify=unconfirmed" in out and pending.exists(),out
     assert not (cwd/"guard.state").read_text()

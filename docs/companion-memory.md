@@ -1,5 +1,7 @@
 # 把“之前聊过”接到“现在还成立”
 
+[图解三条记忆路径](memory-review.html) · [小镇和补看](town-delivery.md) · [厨房和口味](room-dining.md)
+
 这次更新同时改了宿主的聊天流水、用户模块和 SQLite 读取逻辑。新命令默认在主人私聊里使用。命令本身使用已有记录，在本机查找，不增加主动消息。正常对话、原有的定时提炼和可选语义检索仍会按配置调用模型。
 
 ## 快速试用
@@ -25,6 +27,7 @@
 - 日期按北京时间计算，先把“昨天”“上周末”“上个月15号”等表达映射为左闭右开的时间段。全文索引、语义向量和聊天原文在取前几条结果前就使用同样的范围。没有匹配项时不扩大到其他日期。书名里的时间词不作为筛选条件。
 - “现在住在哪里”这类明确问主人当前状态的问题优先读取有效事实卡。旧对话允许作为历史证据，“那时”不代表“现在”。自动提炼要验证依据属于本批次且未改变。
 - “那前天呢？”能继承上次回忆的主题，替换原日期。只说“昨天”且没有主题时，需要补关键词。它不是任意自然语言日历解析器。
+- 同一条来源改了内容也会重新评估。用户手动确认的版本优先，单一依据已撤销的自动卡会退出当前答案。正常转入冷库不会被视为撤销。记忆总开关关闭时，检索与后台向量同步暂停，原有索引保留。
 
 ### 失败后会不会把那一天全忘掉
 
@@ -45,12 +48,13 @@ SQLite 先按权限和时间限定向量，逐条计算相似度，只为入选�
 4. 以下命令为本地测试。使用虚构数据，不应当在其中填入真实账号、密钥或聊天内容。
 
 ```sh
-node --test "tests/fishplus/*.test.mjs" tests/continuity-replay.mjs tests/town-delivery.mjs
+node --test "tests/fishplus/*.test.mjs" tests/continuity-replay.mjs tests/town-delivery.mjs "tests/*.test.mjs"
 node tests/room-dining.mjs modules Asia/Shanghai
 node tests/room-dining.mjs modules UTC
 node tests/qq-delivery.mjs
 node tests/wallet.mjs
 python3 -B tests/operations.py
+python3 -B tests/panel-init.py
 node benchmark/compare.mjs modules --strict
 node benchmark/holdout.mjs modules --strict
 node --expose-gc benchmark/search-bench.mjs . 3000

@@ -40,7 +40,7 @@ export function createOneBotClient({ endpoint, onEvent, onState, log, retryDelay
   }
 
   /** 走一次 HTTP 或 WS；网络层失败标成 transport，业务错误照原样抛。 */
-  async function callOnce(action, params, timeoutMs) {
+  async function callOnce(action, params, timeoutMs, allowFallback = true) {
     const ep = endpoint()
     if (ep.httpUrl) {
       const ctrl = new AbortController()
@@ -58,7 +58,7 @@ export function createOneBotClient({ endpoint, onEvent, onState, log, retryDelay
         if (error instanceof OneBotError) throw error
         // 超时可能是"已经发出去了只是没等到回执"，重试会重复发消息 —— 不重试
         if (error.name === 'AbortError') throw new OneBotError(action, { message: '超时' })
-        if (ws && ws.readyState === 1) {
+        if (allowFallback && ws && ws.readyState === 1) {
           try { return await callWs(action, params, timeoutMs) } catch (wsError) { throw wsError }
         }
         throw new OneBotError(action, { message: describeNetError(error, ep) }, { transport: true })
@@ -84,7 +84,7 @@ export function createOneBotClient({ endpoint, onEvent, onState, log, retryDelay
     let lastError = null
     for (let i = 0; i <= retries; i++) {
       try {
-        return await callOnce(action, params, timeoutMs)
+        return await callOnce(action, params, timeoutMs, retries > 0)
       } catch (error) {
         lastError = error
         // 业务错误（比如没权限、参数不对）重试也没用

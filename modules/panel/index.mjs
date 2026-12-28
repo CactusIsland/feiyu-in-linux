@@ -1,3 +1,4 @@
+import { readToday, todaySection, todayStyles, todayClient } from './today.mjs'
 import { statfsSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, chmodSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
 import { scryptSync, timingSafeEqual, createHmac, randomBytes } from 'node:crypto'
@@ -64,6 +65,11 @@ export default {
       return { rssMB: Math.round(m.rss / 1048576), heapMB: Math.round(m.heapUsed / 1048576), uptimeSec: Math.round(process.uptime()), load: os.loadavg().map((n) => Math.round(n * 100) / 100), mem: { totalMB: Math.round(t), freeMB: Math.round(f), usedPct: Math.round((1 - f / t) * 100) }, disk: d }
     }
 
+    // Generic local icon. The example never reads deployment-specific pictures.
+    api.route('/avatar',async (_req,res)=>{
+      const icon='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 68 68"><rect width="68" height="68" rx="20" fill="#e6f2fb"/><path d="M52 32Q63 19 62 29L60 39Q63 50 51 41C42 53 12 54 8 36Q11 18 34 19Q47 19 52 32Z" fill="#377fa5"/><path d="M15 42Q35 47 44 39Q39 53 23 48" fill="#ecfcff"/><circle cx="21" cy="32" r="3" fill="white"/><circle cx="20" cy="32" r="1.6" fill="#132b46"/></svg>'
+      return api.core.http.send(res,200,icon,'image/svg+xml; charset=utf-8')
+    })
     api.route('/ui', async (req, res) => {
       api.core.http.send(res, 200, who(req) ? APP : LOGIN, 'text/html; charset=utf-8')
     })
@@ -94,7 +100,7 @@ export default {
         j('/aurabot/api/ext/tts-doubao/state'),
       ])
       const c = (st && (st.config || st)) || {}, ob = (st && st.onebot) || {}
-      return { ok: true, sys: sys(), now: Date.now(), bot: {
+      return { ok: true, sys: sys(), now: Date.now(), today: readToday(api), bot: {
         enabled: !!c.enabled, dryRun: !!c.dryRun, botQQ: c.botQQ || '', ownerQQ: c.ownerQQ || '',
         persona: (c.persona && c.persona.current) || '',
         gateway: typeof ob === 'string' ? ob : (ob.state || 'unknown'),
@@ -511,12 +517,15 @@ header h1{font-size:18px;margin:0;font-weight:700;color:var(--wine)}
 select,input.f,button.sm{padding:7px 11px;border-radius:9px;border:1px solid var(--line);background:#fff;color:var(--fg);font-size:13px}
 button.sm{cursor:pointer}button.sm:hover{border-color:var(--blue);color:var(--wine)}
 @media(max-width:820px){.wrap{grid-template-columns:1fr}aside{flex-direction:row;overflow:auto;align-items:center}nav{display:flex}.sp{margin:0 0 0 auto;padding:6px}.row h2{flex:0 0 100%}}
+${todayStyles}
 </style></head><body><div class="wrap">
 <aside><div class="brand"><div class="logo">鱼</div><b>大肥鱼</b></div>
 <nav><a href="#o" class="on" data-s="o">总览</a><a href="#c" data-s="c">会话上下文</a><a href="#p" data-s="p">画图</a><a href="#m" data-s="m">记忆</a><a href="#w" data-s="w">世界</a><a href="#y" data-s="y">钱包</a><a href="#l" data-s="l">活动日志</a></nav>
 <div class="sp" id="clock">—<br><a href="logout">退出登录</a></div></aside>
 <main><header><h1 id="title">总览</h1><span class="pill" style="opacity:.5">v3.2</span><span class="pill" id="gw">—</span><span class="pill" id="up">—</span></header>
-<section class="sec on" id="s-o"><div class="rows">
+<section class="sec on" id="s-o">
+${todaySection('public')}
+<div class="rows">
 <div class="card row"><h2>机器人</h2>
 <div class="kv"><span>QQ</span><b id="qq">—</b></div>
 <div class="kv"><span>主人</span><b id="ow">—</b></div>
@@ -622,8 +631,10 @@ document.querySelectorAll('.sec').forEach(function(s){s.classList.toggle('on',s.
 $('title').textContent={o:'总览',c:'会话上下文',l:'活动日志',m:'记忆',p:'画图',w:'世界',y:'钱包'}[cur];
 if(cur==='c')loadC(1);if(cur==='l')loadL();if(cur==='m')loadMem();if(cur==='p')loadPic();if(cur==='w')loadW();if(cur==='y')loadY()}});
 function g(u){return fetch(u,{cache:'no-store'}).then(function(r){if(r.status===401){location='.';return null}return r.json()}).catch(function(){return null})}
+${todayClient}
 function tick(){
  g('data').then(function(d){
+  paintFishToday(d && d.ok ? d.today : null);
   if(!d||!d.ok)return;
   var s=d.sys||{},b=d.bot||{};
   $('gw').textContent=(b.gateway==='connected'?'● 在线':'● 离线');

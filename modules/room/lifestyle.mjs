@@ -141,6 +141,17 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
  if(data.bindingDefaultsVersion!==1){data.bindings={...DEFAULT_BINDINGS,...data.bindings};data.bindingDefaultsVersion=1;save()}
  let lastAutoAt=0;
  function ownerTouch(){data.auto.pauseUntil=Date.now()+180000;save()}
+ function syncSleep(asleep) {
+  const a = data.auto;
+  a.current = asleep ? '正在睡觉' : '刚刚醒来';
+  if (!asleep) {
+   // 只取消睡眠动作的长等待。手动暂停、关闭开关和刚操作后的保护期照旧。
+   a.nextAt = Date.now();
+   a.lastRoutine = '';
+   a.step = 0;
+  }
+  save();
+ }
  // 兼容老存档，初始化只补偏好字段，不补库存和历史。
  data.tastes = Object.fromEntries(RECIPES
   .filter(r=>['like','less'].includes(data.tastes?.[r.id]))
@@ -273,8 +284,10 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
  function tick() {
   finishCooking();
   const now = Date.now(), a = data.auto;
-  if (!a.enabled || now < a.pauseUntil || now < a.nextAt || now - getLastCommand() < 180000) return;
+  if (!a.enabled || now < a.pauseUntil || now < a.nextAt) return;
   const life = api.use('life-state'), body = life?.state?.() || {};
+  // 读取身体本身可能刚同步睡醒动作，先让该动作留在小家。
+  if (now - getLastCommand() < 180000) return;
   const scene = getScene();
   if (scene.by === 'owner' && scene.at > lastAutoAt && now - scene.since < 180000) return;
 
@@ -356,5 +369,5 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
  }
  api.every(30000,tick,'小家自主生活');
  const sleepClip = () => data.bindings['mode:sleep'] || '睡觉第二段';
- return {snapshot,handle,ownerTouch,tick,sleepClip,findRecipe,mealReport,kitchenReport,tasteCommand};
+ return {snapshot,handle,ownerTouch,tick,syncSleep,sleepClip,findRecipe,mealReport,kitchenReport,tasteCommand};
 }

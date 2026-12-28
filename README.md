@@ -17,7 +17,7 @@
 - **有自己的日子**：`purpose` 驱动力、心情、精力/饥饿、日记与自我叙事、主动搭话。
 - **记忆分层**：热记忆、全量存档、冷记忆、压缩/遗忘、记忆图谱、线索召回、连续性纸条、可公开记忆。
 - **消息检索**：`message-index` 用 SQLite FTS5 + `Intl.Segmenter` 预分词，按聊天作用域检索，不再全量解压会话。
-- **安全边界**：dsh 降权运行、systemd 沙箱、出站 DLP、记忆作用域、面板 scrypt+HMAC、Caddy 只暴露 `/panel/*`。
+- **安全边界**：dsh 降权运行、systemd 沙箱、出站 DLP、记忆作用域、面板 scrypt+HMAC、Caddy 转发 `/panel/*` 和 `/room/*`。
 - **外部世界**：联网搜索、链接阅读、梗百科、B 站学习/字幕/弹幕/热评/vlog/可选投稿、抖音接口模式（热榜/搜索/只读评论/豆包总结）。
 
 > [!WARNING]
@@ -34,7 +34,7 @@ NapCat (QQ NT + OneBot 11)          127.0.0.1:3000 / 3001
   ▼
 DSH Web                             127.0.0.1:5043
   │  ▲
-  │  └── Caddy :443  /panel/*  ──►  panel 模块 (scrypt + HMAC)
+  │  └── Caddy :443  /panel/* 和 /room/*  ──►  面板与小家 (scrypt + HMAC)
   ▼
 dsh-aurabot-qq (宿主插件, MIT)      aurabot-src/
   │
@@ -71,12 +71,12 @@ personas/            脱敏后的人格示例
 
 1. **准备机器**：Ubuntu 24.04，2C2G 起步；Node.js 24；一个 QQ 小号。
 2. **安装 DSH**：按 DeepSeek Harness 的方式安装 `dsh`，准备 `DSH_HOME`（示例用 `/var/lib/dsh`）。
-3. **安装宿主插件**：把 `aurabot-src/` 放进 DSH 的 web profile 的 `node_modules/dsh-aurabot-qq`（或按上游 README 安装 1.1.24）。
+3. 本仓库的 `aurabot-src/` 与用户模块配套，请把它安装到 DSH 的 web profile 的 `node_modules/dsh-aurabot-qq`。仅凭上游版本号相同无法保证接口一致。
 4. **放自定义模块**：`modules/*` → `$DSH_HOME/plugins-data/aurabot/modules/`；不要带 `.aurabot-cache`。
 5. **生成配置**：复制 `conf/config.example.json`，把 `YOUR_*` 换成自己的值，放到 `$DSH_HOME/plugins-data/aurabot/config.json`，权限 `640`。
 6. **接入 QQ**：NapCat + OneBot 11；把 HTTP/WS 地址指到 `127.0.0.1:3000/3001`。
 7. **装服务**：参考 `conf/systemd/`；DSH 用专用用户 `dsh`，加沙箱；NapCat 单独服务。
-8. **面板**：Caddy 反代 `/panel/*` 到 `127.0.0.1:5043`，首次访问 `/panel/ui` 设置账号密码。
+8. 按[部署文档](docs/deployment.md)先在本机初始化面板账号，再配置 Caddy 转发 `/panel/*` 和 `/room/*`，登录 `/panel/ui`。
 9. **守护与备份**：`conf/scripts/guard.sh` + `backup.sh`，配 `fish-guard.timer` / `fish-backup.timer`。
 10. **B 站（可选）**：见 [docs/bilibili.md](docs/bilibili.md)；登录脚本在 `tools/bili-data/`，Cookie 600、不要提交。
 
@@ -102,6 +102,10 @@ personas/            脱敏后的人格示例
 - [B 站学习与 vlog/投稿](docs/bilibili.md)
 - [抖音模块与私信桥](docs/douyin.md)
 - [模块清单](docs/modules.md)
+- [空词库启动与本地导入](docs/memewiki.md)
+- [小家、作息与面板](docs/unified-life.md)
+- [回忆、纠错和接续](docs/companion-memory.md)
+- [记忆架构图解](docs/memory-review.html)
 
 ## 许可
 

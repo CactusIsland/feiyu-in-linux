@@ -65,7 +65,7 @@ export default {
 
     api.route('/post', async (req) => {
       const ip = String((req.socket && req.socket.remoteAddress) || '')
-      if (!/(127\.0\.0\.1|::1|10\.6\.0\.11)/.test(ip)) return { ok: false, message: '只能本机调用' }
+      if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip)) return { ok: false, message: '只能本机调用' }
       let b = {}
       try { let raw = ''; for await (const c of req) raw += c; b = raw.trim().startsWith('{') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw)) } catch {}
       return await post(b)

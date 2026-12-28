@@ -1,14 +1,13 @@
 // Synthetic conversations only. No plugin runtime, model, network, real chat history, or database.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 
 process.env.TZ = 'Asia/Shanghai'
-const local = fileURLToPath(new URL('../patched/', import.meta.url))
-const root = process.argv[2] || (existsSync(resolve(local,'continuity/index.mjs')) ? local : fileURLToPath(new URL('../modules/', import.meta.url)))
+const root=process.argv[2] || fileURLToPath(new URL('../modules/',import.meta.url))
 const load = name => readFileSync(resolve(root, name, 'index.mjs'), 'utf8')
   .replace(/^import .*$/gm, '').replace('export default {', 'const plugin = {') + '\nplugin'
 const continuityCode = load('continuity')
@@ -44,7 +43,7 @@ function fixture({ rows=[], indexed=[], savedNote, chats, failSave=false, oldFil
     const args={
       Date:Clock, join:(...x)=>x.join('/'), mkdirSync:noop, process:{env:{}},
       execFile:()=>{ throw Error('no child process') },
-      promisify:()=>async()=>({stdout:JSON.stringify({ok:true,last:{at:f.now-60000,promptTokens:25123}})}),
+      promisify:()=>async()=>({stdout:JSON.stringify({ok:true,last:{at:f.now-60000,promptTokens:f.usage??25123}})}),
       readFileSync:key=>store.get(key)??'{}',
       writeFileSync:(key,v)=>{store.set(key,v)},
       renameSync:(from,to)=>{if(f.failSave)throw Error('simulated failure');store.set(to,store.get(from));store.delete(from)},
@@ -303,4 +302,28 @@ test('群聊只读取本群纸条，其他群、私聊或嵌套私聊片段都�
   assert.match(f.context(group),/周末如何种薄荷/)
   assert.equal(f.context(owner),'')
   assert.equal(f.context(system),'')
+})
+
+test('会话偏大只在越线、明显增长、更换会话和恢复时记一次',async()=>{
+  const f=fixture({settings:{autoRotate:false,warnTokens:18000,rotateTokens:24000}})
+  const check=async n=>{f.usage=n; f.now+=3660000; await f.b.exports.tick()}
+  const warningCount=()=>f.logs.filter(x=>x.includes('会话偏大')).length
+  await check(19000)
+  await check(19000)
+  await check(19430)
+  assert.equal(warningCount(),1)
+  await check(21600)
+  assert.equal(warningCount(),2)
+  await check(22000)
+  await check(24010)
+  assert.equal(warningCount(),3)
+  await check(11000)
+  await check(10500)
+  assert.equal(f.logs.filter(x=>x.includes('恢复正常')).length,1)
+  await check(18300)
+  assert.equal(warningCount(),4)
+  f.active[owner.chatId]={sessionId:'new'}
+  await check(18300)
+  assert.equal(warningCount(),5)
+  assert.equal(f.actions,0)
 })

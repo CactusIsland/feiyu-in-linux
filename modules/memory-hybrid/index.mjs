@@ -354,7 +354,7 @@ export function collectDocsSafe(ownerQQ, opts = {}) {
         aboutName: String(c.entityName || ''),
         title: String(c.slot || ''),
         text: `${c.entityName || c.entity}的${c.slot}：${c.value}`,
-        at: Number(c.updatedAt || c.validFrom) || 0,
+        at: Number(c.evidenceAt || c.validFrom || c.updatedAt) || 0,
         importance: 0.92,
         meta: { entity: String(c.entity || ''), slot: String(c.slot || '') },
       })
@@ -415,7 +415,7 @@ export default {
     const ownerQQ = () => String(api.config?.()?.ownerQQ || '')
 
     async function callEmbeddingApi(texts, { timeoutMs = 15000 } = {}) {
-      if (!api.settings().useEmbedding) return null
+      if (!api.settings().useEmbedding || api.settings().enabled===false || api.config().memory?.enabled===false) return null
       if (Date.now() < pausedUntil) return null
       const key = readQwenKey()
       if (!key) return null
@@ -441,7 +441,7 @@ export default {
 
     async function queryEmbed(text, { timeoutMs = null } = {}) {
       const q = String(text || '').trim().slice(0, 400)
-      if (!q || !api.settings().useEmbedding) return null
+      if (!q || !api.settings().useEmbedding || api.settings().enabled===false || api.config().memory?.enabled===false) return null
       const now = Date.now()
       const hit = qVecCache.get(q)
       if (hit && now - hit.at < 10 * 60_000) return hit.vec
@@ -460,6 +460,7 @@ export default {
     }
 
     async function syncNow(reason = 'manual') {
+      if (api.config().memory?.enabled===false || api.settings().enabled===false) return {ok:false,skipped:true,message:'记忆已关闭'}
       if (syncing) return syncing
       syncing = (async () => {
         try {
@@ -476,7 +477,7 @@ export default {
           const diff = st.syncTextIndex(docs, okKinds)
           const modelReset = st.ensureVecModel(EMBED_MODEL)
           let emb = { embedded: 0, error: '' }
-          if (cfg.useEmbedding) {
+          if (cfg.useEmbedding && api.config().memory?.enabled!==false && api.settings().enabled!==false) {
             const backfillTmo = Number(cfg.backfillEmbedTimeoutMs) || 15000
             emb = await st.backfillEmbeddings((batch) => callEmbeddingApi(batch, { timeoutMs: backfillTmo }), {
               vecModel: EMBED_MODEL,
@@ -730,7 +731,7 @@ export default {
       store = null
     })
 
-    api.log.info('混合语义检索 v1.0.2 已挂上（fail-closed 默认 + 2.5s交互向量超时 + 源读保护 + embedKinds 出境管控）')
+    api.log.info('混合语义检索 v1.1.0 已挂上（fail-closed 默认 + 2.5s交互向量超时 + 源读保护 + embedKinds 出境管控）')
     return { searchHybrid, syncNow, scheduleSync, queryEmbed, state: () => getStore().state(), cleanTopic, planRecall, localStamp }
   },
 }

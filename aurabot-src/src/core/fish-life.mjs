@@ -8,20 +8,37 @@ const home = process.env.AURABOT_DATA_DIR || join(base, 'plugins-data/aurabot')
 const load = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return null } }
 const settings = () => load(join(home, 'config.json')) || {}
 const lifeFile = join(home, 'modules-data/life-state/state.json')
-const clock = v => /^\d\d:\d\d$/.test(v) && +v.slice(0,2)<24 && +v.slice(3)<60
+// 与身体模块的钟点输入兼容，跨进程始终传递规范的 HH:mm。
+function clock(value, fallback) {
+  const match=String(value || '').match(/(\d{1,2})[:：](\d{1,2})/)
+  if (!match) return fallback
+  const pad=n=>String(n).padStart(2,'0')
+  return pad(Math.min(23, Number(match[1])))+':'+pad(Math.min(59, Number(match[2])))
+}
 const mins = s => Number(s.slice(0, 2))*60 + Number(s.slice(3))
+const minuteAt = at => Math.floor((at+8*3600000)/60000)%1440
+const nightQuiet = at => minuteAt(at)<540 || minuteAt(at)>=1410
 const local = at => new Date(at + 8*3600000).toISOString().slice(0,16).replace('T',' ')
 export function scheduleText(cfg=settings()) {
   const ls=cfg.ext?.['life-state'] || {}
-  const start=clock(ls.sleepStart) ? ls.sleepStart : '23:30'
-  const end=clock(ls.sleepEnd) ? ls.sleepEnd : '09:00'
+  const start=clock(ls.sleepStart, '23:30')
+  const end=clock(ls.sleepEnd, '09:00')
   return start+'-'+end
 }
+function asleepAt(at, state, window) {
+  if (typeof state?.asleep !== 'boolean') return null
+  const override=state.sleepOverride
+  if (override && at>=override.at && (!override.until || at<override.until)) return override.asleep
+  const [from,to]=window.split('-').map(mins)
+  const m=minuteAt(at)
+  const scheduled=from>to ? (m>=from || m<to) : (m>=from && m<to)
+  // 当前版快照可直接按作息推算两次落盘之间的边界。旧版只有睡眠标记时保守处理。
+  if (!state.lastTick && !override) return scheduled || state.asleep
+  return scheduled
+}
 export function quietNow(at=Date.now(), state=load(lifeFile), window=scheduleText()) {
-  const [from,to] = window.split('-').map(mins)
-  const m = Math.floor((at + 8*3600000)/60000)%1440
-  const scheduled = from>to ? (m>=from || m<to) : (m>=from && m<to)
-  return scheduled || state?.asleep !== false
+  // 与 QQ 一样，即使临时叫醒或设定了更短的睡眠，也保留固定夜间勿扰。
+  return nightQuiet(at) || asleepAt(at, state, window) !== false
 }
 export function primaryModel() {
   const m=settings().model || {}
@@ -70,9 +87,10 @@ export function commonState(at=Date.now()) {
   const body=load(lifeFile)
   const mood=load(join(home,'mood.json'))
   const score=n=> Number.isFinite(n)?Math.round(Math.max(0,Math.min(100,n))):'未知'
-  if (!body) return '身体暂未同步，暂停自主活动，不推测状态。'
-  return '同一份身体状态（北京时间 '+local(at).slice(11)+'）  '+(body.asleep?'睡着':'醒着')+
-    '，作息安排 '+dayPlan(at,body.asleep).label+'，精力 '+score(body.energy)+'，饥饿 '+score(body.hunger)+'，心情 '+score(mood?.value)+
+  const asleep=asleepAt(at, body, scheduleText())
+  if (typeof asleep !== 'boolean') return '身体暂未同步，暂停自主活动，不推测状态。'
+  return '同一份身体状态（北京时间 '+local(at).slice(11)+'）  '+(asleep?'睡着':'醒着')+
+    '，作息安排 '+dayPlan(at,asleep).label+'，精力 '+score(body.energy)+'，饥饿 '+score(body.hunger)+'，心情 '+score(mood?.value)+
     '。这些数值只影响语气，没被问到就不主动报数。'
 }
 export function qqPersona(raw) {
@@ -103,11 +121,11 @@ export function ownerRecap(at=Date.now()) {
 
 // One local schedule. It controls home scenes and supplies context to QQ and the island.
 export function dayPlan(at=Date.now(), asleep=false) {
-  const m=Math.floor((at+8*3600000)/60000)%1440
+  const m=minuteAt(at)
   const dayStart=Math.floor((at+8*3600000)/86400000)*86400000-8*3600000
   const phase=(routine,label,mealStart=null)=>({routine,label,mealAt:mealStart===null?0:dayStart+mealStart*60000})
   if (asleep) return phase('night','睡眠中')
-  if (m<540 || m>=1410) return phase('night','临时醒来，仍在夜间勿扰')
+  if (nightQuiet(at)) return phase('night','临时醒来，仍在夜间勿扰')
   if (m<600) return phase('morning','起床、洗漱和早餐',540)
   if (m<720) return phase('focus','上午专注时间')
   if (m<840) return phase('lunch','午餐和午休',720)

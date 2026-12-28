@@ -10,7 +10,7 @@ process.env.TZ = 'Asia/Shanghai'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = process.env.FISH_SOURCE_ROOT
   ? resolve(process.env.FISH_SOURCE_ROOT)
-  : resolve(here, existsSync(join(here, '../patched/aurabot-src')) ? '../patched' : '..')
+  : resolve(here, '..')
 const load = f => readFileSync(join(root, f), 'utf8').replace(/\r\n/g, '\n')
 const engineSrc = load('aurabot-src/src/purpose/engine.js')
 const moduleSrc = load('aurabot-src/src/purpose/module.js')
@@ -507,4 +507,44 @@ test('小镇确认回执后重启，目的引擎仍等待冷却；无回执后�
   assert.equal(t.pushes.length,1)
   assert.equal(t.load(purpose).lastSentAt,0)
   assert.equal(t.pu.topicWindow(t.now).lastAckAt,t.state().lastSentAt)
+})
+
+test('未收到有效消息编号时仅保留待补看，不在跨重启后重发',async()=>{
+ const t=make('09:01')
+ t.add('在图书馆遇到一只三花猫')
+ let sends=0
+ t.hub.deliver=async()=>{sends++;return {status:'failed',uncertain:true,failed:1,sent:0}}
+ await t.tick()
+ assert.equal(t.state().pending[0].hold,'uncertain')
+ t.restart();t.advance(46);await t.tick()
+ assert.equal(sends,1)
+ assert.equal(t.pushes.length,0)
+ assert.match(await t.command('补看'),/投递待确认/)
+})
+test('新进来的消息不继承前三次失败，旧消息单独保留',async()=>{
+ const t=make('09:01')
+ t.add('山脚下开了书店')
+ t.nextAck='failed'
+ await t.tick()
+ t.advance(16);await t.tick()
+ t.advance(16);t.add('剧团拿到了金牌',true);await t.tick()
+ const newer=t.state().pending.find(r=>r.text.includes('剧团'))
+ assert.ok(newer)
+ assert.equal(Boolean(newer.hold),false)
+ t.advance(16);t.nextAck='sent';await t.tick()
+ assert.match(t.calls.at(-1).prompt,/剧团/)
+ assert.equal(t.state().pending.length,1)
+})
+test('超过单轮上限的未选中事件不能记为已播报',async()=>{
+ const t=make('08:59')
+ t.feed(Array.from({length:17},(_,i)=>gossip('在第'+(i+1)+'号小屋发现一支画笔',t.now-(17-i)*minute)))
+ await t.tick()
+ t.advance(1)
+ await t.tick()
+ assert.equal(t.state().archive.length,12)
+ assert.equal(t.state().pending.length,5)
+ assert.ok(t.state().pending.every(x=>x.hold==='omitted'))
+ assert.match(await t.command('补看'),/未入选/)
+ t.restart();t.advance(60);await t.tick()
+ assert.equal(t.pushes.length,1)
 })

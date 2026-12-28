@@ -27,7 +27,7 @@ function dayKey(d = new Date()) {
 export default {
   id: 'session-budget',
   name: '会话预算',
-  version: '1.2.1',
+  version: '1.2.2',
   api: 1,
   description: '看每个聊天的真实 token 用量；手动/按需先留纸条再重置会话，支持历史超限会话兜底归档',
 
@@ -257,6 +257,7 @@ export default {
         const all = sessions()
         const cfg = api.settings()
         const now = Date.now()
+        for (const id of warned.keys()) if (!all[id]) warned.delete(id)
         const candidates = Object.entries(all).filter(([chatId]) => !String(chatId).startsWith('system:'))
         for (const [chatId, entry] of candidates) {
           if (!entry?.sessionId) continue
@@ -268,12 +269,22 @@ export default {
             }
             continue
           }
-          if (usage.promptTokens >= (Number(cfg.warnTokens) || 8000)) {
-            const lastWarn = Number(warned.get(chatId)) || 0
-            if (now - lastWarn > 3600_000) {
-              warned.set(chatId, now)
-              api.log.info(`会话偏大：${chatId} 约 ${usage.promptTokens} tokens（${usage.turns} 轮）`)
+          const warnAt=Number(cfg.warnTokens)||8000
+          const rotateAt=Number(cfg.rotateTokens)||14000
+          const last=warned.get(chatId)
+          const same=last && last.sid===entry.sessionId
+          const count=usage.promptTokens
+          const kind=chatId.startsWith('group:')?'群聊':'私聊'
+          if (count>=warnAt) {
+            const significant=same && count-last.tokens>=Math.max(1000,Math.round(last.tokens*0.10))
+            const overLimit=same && last.tokens<rotateAt && count>=rotateAt
+            if (!same || significant || overLimit) {
+              warned.set(chatId,{sid:entry.sessionId,tokens:count})
+              api.log.info('会话偏大：'+kind+'约 '+count+' tokens（'+usage.turns+' 轮）')
             }
+          } else if (last && (!same || count<0.95*warnAt)) {
+            warned.delete(chatId)
+            if (same) api.log.info('会话用量恢复正常：'+kind+'约 '+count+' tokens')
           }
           if (!cfg.autoRotate) continue
           if (usage.promptTokens < (Number(cfg.rotateTokens) || 14000)) continue
@@ -312,7 +323,7 @@ export default {
 
     api.every(Math.max(5, Number(api.settings().checkMinutes) || 15) * 60_000, tick, '会话预算')
     api.later(2 * 60_000, tick)
-    api.log.info('会话预算 v1.2 已挂上（真实用量读取、历史会话 lastAt + message-index 兜底归档）')
+    api.log.info('会话预算 v1.2.2 已挂上（真实用量读取、历史会话 lastAt + message-index 兜底归档）')
 
     return { usageOf, rotate, tick, rotationsToday }
   },

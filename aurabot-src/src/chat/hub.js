@@ -613,8 +613,12 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     const action = tgt.kind === 'group' ? 'send_group_msg' : 'send_private_msg'
     const params = tgt.kind === 'group' ? { group_id: Number(tgt.id), message } : { user_id: Number(tgt.id), message }
     try {
-      const r = await onebot.call(action, params)
-      if (r?.message_id == null || !String(r.message_id).trim()) throw new Error('网关未返回消息编号')
+      const part = outbound.getStore()
+      const r = await onebot.call(action, params, part?.proactive ? {retries:0} : {})
+      if (r?.message_id == null || !String(r.message_id).trim()) {
+        if (part) part.uncertain=true
+        throw new Error('网关未返回消息编号')
+      }
       if (r && r.message_id !== undefined) {
         sentIds.add(String(r.message_id))
         if (sentIds.size > 500) sentIds.delete(sentIds.values().next().value)
@@ -623,8 +627,10 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       if (outbound.getStore()) outbound.getStore().ack = true
       return r
     } catch (error) {
+      const part = outbound.getStore()
+      if (part && (error?.transport || /超时|timeout|timed out|aborted/i.test(error?.message||''))) part.uncertain=true
       bump('errors')
-      log.warn(`发到 ${chatId} 失败：`, error.message)
+      log.warn('QQ 投递未确认，已记录状态',part?.uncertain?'回执未知':'失败')
       return null
     }
   }
@@ -692,7 +698,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       if (!r && getConfig().enabled && !getConfig().dryRun) throw new Error('网关没接受语音')
       return true
     } catch (error) {
-      if (outbound.getStore()?.skipped) return false
+      if (outbound.getStore()?.skipped || outbound.getStore()?.uncertain) return false
       log.warn('语音没发出去，改发文字：', error.message)
       await sendText(chatId, text, replyId, undefined, userId)
       return false
@@ -708,7 +714,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     if (!cfg.enabled || cfg.dryRun) return log.info(`试运行（没真戳）→ ${chatId}：戳了戳 ${target}`)
     try {
       if (suppressed(chatId, outbound.getStore()?.proactive)) return skippedSend()
-      await onebot.call('send_poke', { user_id: Number(target), ...(group ? { group_id: Number(group) } : {}) }, { timeoutMs: 10000 })
+      await onebot.call('send_poke', { user_id: Number(target), ...(group ? { group_id: Number(group) } : {}) }, { timeoutMs: 10000, ...(outbound.getStore()?.proactive && {retries:0}) })
       if (outbound.getStore()) outbound.getStore().ack = true
       log.info(`${chatId}：她戳了戳 ${target}`)
     } catch (error) {
@@ -921,7 +927,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     const explicit = items.some((item) => item.replyTo)
     const firstSendable = items.findIndex((item) => item.kind === 'text' || item.kind === 'voice' || item.kind === 'image' || (item.kind === 'sticker' && cfg.stickers.enabled && Boolean(item.value && typeof item.value === 'object' ? item.value : stickers.match(item.value))))
     const accepted = []
-    let failed = 0, skipped = 0
+    let failed = 0, skipped = 0, uncertain=false
     const missedAt = [] // 写了 @ 却没对上群里人的名字
     for (let i = 0; i < items.length; i++) {
       const it = items[i]
@@ -944,6 +950,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       } catch (error) {
         log.warn('消息分段发送失败：', error.message)
       }
+      if (part.uncertain) uncertain=true
       if (part.ack) accepted.push(it)
       else if (part.skipped || cfg.dryRun || !cfg.enabled || captureStore.getStore()) skipped++
       else failed++
@@ -951,7 +958,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     }
     if (opts.simulate) return items
     const status = accepted.length ? (failed || skipped ? 'partial' : 'sent') : failed ? 'failed' : 'skipped'
-    const summary = receipt(status, { sent: accepted.length, failed, skipped, missedAt })
+    const summary = receipt(status, { sent: accepted.length, failed, skipped, missedAt, uncertain })
     if (!accepted.length) return summary
     items = accepted
     if (inGroup) {

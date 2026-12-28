@@ -8,12 +8,13 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { createLifestyle } from './lifestyle.mjs'
 
 const DSH = process.env.DSH_HOME || '/root/.dsh'
 const P = DSH + '/plugins-data/aurabot'
-const PUB = join(new URL('.', import.meta.url).pathname, 'public')
+const PUB = fileURLToPath(new URL('./public/', import.meta.url))
 const TZ = 'Asia/Shanghai'
 const AUTH_COOKIE = 'dsh_panel'
 const LOGIN_PAGE = `<!doctype html><meta charset=utf-8><title>需要登录</title>
@@ -245,7 +246,8 @@ export default {
       if (low === 'go' || a.startsWith('去') || a === '过去') {
         const want = goRoom || ALIAS[String(text || '').trim()] || 'living'
         if (!isRoom(want)) return '家里没这个地方（有：' + HOUSE.map((r) => r.name).join('、') + '）'
-        const modes = { bedroom: 'sleep', study: 'work', kitchen: 'eat', living: 'sofa', bath: 'bath', balcony: 'balcony' }
+        // 走进卧室不等于执行睡觉命令。
+        const modes = { bedroom: 'idle', study: 'work', kitchen: 'eat', living: 'sofa', bath: 'bath', balcony: 'balcony' }
         setAct({ do: 'go', room: want })
         setScene(modes[want] || 'idle', 'ai', '她走到' + roomName(want) + '去了', want)
         return '她走到' + roomName(want) + '去了'
@@ -263,9 +265,11 @@ export default {
 
     /* ---------------- 文字化 ---------------- */
     function sceneLine() {
+      if (api.settings().followBody) api.use('life-state')?.state?.()
       const since = Number(scene.since) || 0
-      if (!since || since < 1e12) return MODE_TEXT[scene.mode]
-      return MODE_TEXT[scene.mode] + '（' + hhmm(since) + ' 开始，' + ago(since) + '）'
+      const label = scene.mode === 'idle' && scene.room === 'bedroom' ? '在卧室里休息，醒着' : MODE_TEXT[scene.mode]
+      if (!since || since < 1e12) return label
+      return label + '（' + hhmm(since) + ' 开始，' + ago(since) + '）'
     }
     function openLine() { return liveOpen() ? '房间页开着' : '房间页没开' }
 
@@ -492,7 +496,11 @@ export default {
       }
     })
 
-    api.route('/petstate', async (req, res) => { if (!isAllowed(req)) return denyApi(res); return { ok: true, ...lastAct } })
+    api.route('/petstate', async (req, res) => {
+      if (!isAllowed(req)) return denyApi(res)
+      if (api.settings().followBody) api.use('life-state')?.state?.()
+      return { ok: true, ...lastAct }
+    })
     api.route('/action', async (req, res) => {
       if (!isAllowed(req)) return denyApi(res)
       const q = api.core.http.query(req) || {}
@@ -631,10 +639,12 @@ export default {
           lastCmdAt = Date.now()
           setAct({ do: 'sleep', room: 'bedroom', clip: homeLife.sleepClip() })
           setScene('sleep', 'body', st.sleepOverride?.asleep ? '她回卧室睡觉了' : '作息到点了，她回卧室睡觉了', 'bedroom')
-        } else if (!asleep && (force || ((firstSync || changed) && scene.mode === 'sleep'))) {
+          homeLife.syncSleep(true)
+        } else if (!asleep && (force || changed || scene.mode === 'sleep')) {
           lastCmdAt = Date.now()
           setAct({ do: 'wake', room: scene.room })
           setScene('idle', 'body', '睡醒了，她自己从床上起来了', scene.room)
+          homeLife.syncSleep(false)
         }
       }
       if (fed && !asleep && Date.now() - lastFeedAt > 6000) {

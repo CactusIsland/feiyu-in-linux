@@ -10,7 +10,7 @@ OUTDIR = os.environ.get('BILI_VIDEO_DIR', os.path.join(BILI_DIR, 'videos'))
 TTS_URL = os.environ.get('BILI_TTS_URL', 'http://127.0.0.1:5043/aurabot/api/ext/tts-doubao/tts?text=')
 FFMPEG = os.environ.get('FFMPEG', 'ffmpeg')
 FFPROBE = os.environ.get('FFPROBE', (os.path.join(os.path.dirname(FFMPEG), 'ffprobe') if os.path.dirname(FFMPEG) else 'ffprobe'))
-BRAND = os.environ.get('BILI_BRAND', '仙肥鱼')
+BRAND = os.environ.get('BILI_BRAND', '大肥鱼')
 
 
 def tts(text, out):

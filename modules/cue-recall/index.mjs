@@ -34,7 +34,7 @@ function whenText(at) {
 export default {
   id: 'cue-recall',
   name: '线索召回',
-  version: '1.1.1',
+  version: '1.2.0',
   api: 1,
   description: '提到旧事时，联动冷记忆库 + SQLite 混合语义检索（Embedding + FTS5）找片段',
 
@@ -86,24 +86,30 @@ export default {
     }
 
     function cueText(queryText, prevText) {
-      const q = String(queryText || '')
-      const prev=String(prevText||'')
-      if (q.length<=18 && CUE.test(prev)) {
-        const plan=api.use?.('memory-hybrid')?.planRecall
-        const fresh=plan?.(q)
-        if (fresh?.from) {
-          const topic=String(fresh.topic||'').replace(/^(?:那|换成|那么|再看)/u,'').replace(/[呢吗呀啊嘛？?，。!\s]/gu,'')
-          if (topic.length>1) return q
-          const old=plan(prev)
-          if (old.topic && !old.error) return q+' '+old.topic
+      const q=String(queryText||'').trim()
+      const prev=String(prevText||'').trim()
+      if (!q) return ''
+      const plan=api.use?.('memory-hybrid')?.planRecall
+      const cuePattern=/(?:聊(?:了|的|过)|说(?:了|的|过)|提到|约的|提过|还记|哪天|哪次|发(?:的|了)|还有印象|翻翻|帮我(?:回忆|找|想|查)|有什么记录|还有啥记录)/
+      const hasCue=(s,range)=>CUE.test(s) || !!((range?.from||range?.error)&&cuePattern.test(s))
+      const fresh=plan?.(q)
+      const old=q.length<=22 && prev ? plan?.(prev) : null
+      const follow=/^(?:那么|那|换成|再看|再查|还有)/.test(q)||/[吗呢？?]$/.test(q)
+      if (old && !old.error && hasCue(prev,old) &&
+          !/(?:不说|别提|别查|算了|换个话题|不聊|谢谢|知道了|明白了)/.test(q)) {
+        const strip=t=>String(t||'').replace(/^(?:那么|那|换成|再看|再查|还有)\s*/u,'').replace(/[呢吗呀啊嘛？?，,。!\s]+$/gu,'').trim()
+        if (fresh?.error && follow) return q
+        if (fresh?.from && follow) {
+          const named=strip(fresh.topic)
+          const topic=named || strip(old.topic)
+          if (topic) return (fresh.dateClause||q)+' '+topic
         }
-        if (fresh?.error) return q
+        if (!fresh?.from && old.dateClause && follow && !CUE.test(q)) {
+          const topic=strip(q)
+          if (topic && topic.length<=12) return old.dateClause+' '+topic
+        }
       }
-      if (CUE.test(q)) return q
-      if (/(?:聊(?:了|的)|说(?:了|的)|提到|约的|提过|还记|哪天|哪次|发(?:的|了))/.test(q) &&
-          api.use?.('memory-hybrid')?.planRecall?.(q)?.from) return q
-      if (String(q).length < 12 && CUE.test(String(prevText || ''))) return String(prevText || '') + ' ' + q
-      return ''
+      return hasCue(q,fresh)?q:''
     }
 
     function hasHotMatch(topicQ, chat) {
@@ -230,6 +236,7 @@ export default {
           interactive: true,
           embedTimeoutMs: 2500,
         })
+        if (dated && res.message && !res.items?.length) base.clarify = true
         if (res.current) {base.picked=[]; base.needConfirm=false; base.candidates=[]}
         const seen = new Set(base.picked.map((r) => String(r.text || '').replace(/[\s\p{P}\p{S}]/gu, '')))
         const extra = []
@@ -264,6 +271,7 @@ export default {
       const seen = recentIds(chat.chatId || '')
       const fresh = picked.filter((h) => !seen.has(h.id))
       if (!picked.length) {
+        if (result.clarify) return '（对方提到了过去的事，只给了日期。先问想接着聊哪个主题，请对方补个关键词。）'
         if (result.range?.error) return '（对方提到了过去的事，'+result.range.error+' 先问清楚，别猜。）'
         if (result.range?.from) return '（对方提到了过去的事，但在'+result.range.label+'没找到相关记录。不要用其他日期的事情替代，记不清就说明。）'
         if (hasHotMatch(topicQ, chat)) return ''
@@ -316,7 +324,7 @@ export default {
 
     // memory_search 规则统一收口到 memory-hybrid
 
-    api.log.info('线索召回 v1.1.0 已挂上（冷库 + SQLite FTS5 + 混合语义召回）')
+    api.log.info('线索召回 v1.2.0 已挂上（冷库 + SQLite FTS5 + 混合语义召回）')
     return { blockFor, blockForAsync, collect, collectAsync, extractTopicQuery, cueText }
   },
 }

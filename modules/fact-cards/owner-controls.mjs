@@ -5,7 +5,7 @@ const excerpt = value => unsafe(String(value)) ? '（敏感内容不回显）' :
 const origin = c => c.restoredFrom ? '撤回恢复' : c.confirmed ? '本人手动更正' :
   c.evidenceIds?.length ? '提炼自 '+c.evidenceIds.length+' 条依据' : '已有档案'
 const help = '例如 /更正记忆 城市=苏州\n只改你自己的事实卡，不改聊天原文。'
-export function installOwnerCommands(api,{load,save,normalizeSlot,validSlots,upsertCard,nextId,refresh}) {
+export function installOwnerCommands(api,{load,save,normalizeSlot,validSlots,upsertCard,nextId,refresh,usableCard}) {
   const valid = s=>normalizeSlot(s,{strict:true})
   const guard = (name,desc,run)=>api.command({name,desc,run:(arg,msg)=>{
     const cfg=api.config()
@@ -19,7 +19,7 @@ export function installOwnerCommands(api,{load,save,normalizeSlot,validSlots,ups
   guard('记忆卡','查询当前有效的个人事实和最近来源，如 /记忆卡 城市',arg=>{
     const slot=arg?valid(arg):''
     if (arg&&!slot) return '可查 '+validSlots.join('、')
-    const rows=ownerCards().filter(x=>slot ? x.slot===slot : !x.validTo)
+    const rows=ownerCards().filter(x=>slot ? x.slot===slot && (x.validTo||usableCard(x)) : !x.validTo&&usableCard(x))
     if (!rows.length) return (slot||'个人档案')+'还没有记录。'+help
     const lines=rows.slice(0,slot?4:8).map(c=>
       (c.validTo?'已过期':'当前')+' · '+c.slot+'  '+excerpt(c.value)+'\n'+stamp(c.validFrom)+' · '+origin(c)+
@@ -44,6 +44,7 @@ export function installOwnerCommands(api,{load,save,normalizeSlot,validSlots,ups
     if (!head) return '编号无效或已经过期，请先查看 /记忆卡。'
     const old=state.cards.find(x=>x.id===head.supersedesId&&x.entity==='owner'&&x.slot===head.slot&&x.validTo)
     if (head.supersedesId&&!old) return '找不到可靠的前一版，未覆盖当前记录。'
+    if (old && !usableCard(old)) return '上一版的依据已经改变或无法核对，保留当前更正。'
     const now=Date.now()
     head.validTo=now
     head.invalidatedAt=now

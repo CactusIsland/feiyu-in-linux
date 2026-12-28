@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none'">
+<title>大肥鱼 · 记忆是怎样接起来的</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#1a3335;--soft:#4f6464;--teal:#006b5e;--leaf:#dbf1e7;--sand:#f7f6f0;--line:#d8e0db;--blue:#2b5e85}
+body{margin:0;background:var(--sand);color:var(--ink);font:16px/1.7 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+main{max-width:1024px;padding:54px 27px 80px;margin:auto}
+header{border-bottom:1px solid var(--line);padding-bottom:34px;display:grid;grid-template-columns:1fr auto;gap:24px;align-items:center}
+.kicker,small{font-size:12px;letter-spacing:.12em;color:var(--teal);font-weight:700}
+h1{font:700 clamp(32px,5.3vw,54px)/1.23 "Noto Serif SC",serif;margin:16px 0 14px;letter-spacing:-.02em}
+h2{font-size:24px;line-height:1.45;margin:0 0 7px} h3{font-size:17px;margin:0 0 10px}
+p{margin:6px 0 0;color:var(--soft)}header p{max-width:37em}
+.ill{width:155px;max-width:20vw;color:var(--teal)}
+section{margin-top:40px}
+.scores,.pair,.paths{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.scores{margin-top:20px}.score{background:#fff;border:1px solid var(--line);border-radius:14px;padding:19px 23px}
+.row{display:grid;grid-template-columns:4.7em 1fr 4.9em;gap:10px;align-items:center;font-size:14px;font-variant-numeric:tabular-nums;margin:9px 0}
+.row b{text-align:right}.bar{height:13px;background:#eef2ef;border-radius:10px;overflow:hidden}.bar span{height:100%;display:block;border-radius:10px;background:var(--teal)}.old .bar span{background:#879eaa}
+.fine{font-size:13px;line-height:1.8;color:var(--soft);margin-top:15px}
+article{border-top:1px solid var(--line);padding-top:26px;margin-top:35px}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.pill{background:var(--leaf);color:#145849;border-radius:99px;padding:4px 11px;font-size:12px;white-space:nowrap}
+.pair{margin:16px 0 12px}.block{background:#f1efe7;border-radius:15px;padding:20px}.after{background:#e2f1ed}
+.node{background:white;border-radius:7px;padding:9px 14px;border:1px solid #0001;font-size:14px;min-height:42px;text-align:center}
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.node.good{color:var(--teal);font-weight:bold;border:1px solid #74ad9f}
+.node.note{background:#fff4df;color:#79511b}
+.arrow{text-align:center;color:#587776;line-height:28px}
+code{font:13.5px/1.7 ui-monospace,Consolas,monospace;background:#e7eeec;padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}
+.paths{font-size:14px;gap:16px;margin-top:8px}.paths b{color:var(--teal)}
+details{border-bottom:1px solid var(--line);padding:16px 0}
+summary{cursor:pointer;color:var(--blue);font-size:14px}summary:focus-visible{outline:3px solid var(--teal)}
+.callout{border-radius:19px;padding:24px;background:var(--ink);color:#fff}.callout p{color:#ddeee9}
+footer{margin-top:22px;font-size:14px}a{color:var(--teal);text-underline-offset:3px}
+@media(max-width:720px){main{padding:28px 16px}.scores,.pair,.paths,header{grid-template-columns:1fr}.ill{display:none}.block,.score{padding:16px}.head{flex-direction:column-reverse;gap:8px}h2{font-size:21px}.row{gap:6px}.pair{gap:8px}}
+@media print{body{background:white;font-size:12px}main{padding:14px}article,.score,.pair{break-inside:avoid}details{display:none}.bar span{print-color-adjust:exact}}
+</style>
+</head>
+<body><main>
+<header>
+<div><div class="kicker">大肥鱼 / 中文记忆系统</div><h1>她怎么记得昨天，<br>又跟得上今天？</h1><p>一句“那前天呢”要接住上一个话题。一句“我搬家了”要改变现在的答案。两种问题都要能追溯到原来的记录。</p></div>
+<svg class="ill" viewBox="0 0 160 130" aria-label="蓝鲸与三颗气泡" role="img"><circle cx="91" cy="65" r="60" fill="#e2eee9"/><path fill="#1c7884" d="M12 77Q19 39 58 39Q94 36 108 65Q133 68 142 44Q137 30 144 26L154 44Q157 67 132 84Q106 111 61 110Q17 109 12 77"/><path fill="#fff" d="M13 78Q41 95 79 87Q86 91 103 99Q73 114 39 106Q16 101 13 78"/><path fill="none" stroke="#0c4f5c" stroke-width="3" stroke-linecap="round" d="M63 67Q81 73 91 60"/><circle cx="36" cy="63" r="4" fill="white"/><circle cx="36" cy="62" r="2"/><g stroke="#2d8f87" fill="none" stroke-width="2"><circle cx="15" cy="32" r="8"/><circle cx="39" cy="15" r="5"/><circle cx="60" cy="25" r="3"/></g></svg>
+</header>
+<section><small>01 / 检索回放</small><h2>同一组问题，能否找回正确证据</h2>
+<div class="scores">
+<div class="score"><h3>固定基准 · 79 题</h3><div class="row old">原版<div class="bar"><span style="width:37.97%"></span></div><b>30 / 79</b></div><div class="row old">第一轮<div class="bar"><span style="width:82.28%"></span></div><b>65 / 79</b></div><div class="row">修订后<div class="bar"><span style="width:100%"></span></div><b>79 / 79</b></div></div>
+<div class="score"><h3>另一组独立编写的题 · 35 题</h3><div class="row old">原版<div class="bar"><span style="width:51.43%"></span></div><b>18 / 35</b></div><div class="row old">首次运行<div class="bar"><span style="width:88.57%"></span></div><b>31 / 35</b></div><div class="row">修订后<div class="bar"><span style="width:100%"></span></div><b>35 / 35</b></div></div>
+</div>
+<p class="fine">两组均使用虚构资料、固定时钟与临时 SQLite。修订时已查看失败样例，最终得分描述这些题的回归表现。没有用这些分数估计真实聊天质量、线上模型准确率或其他用户的效果。</p>
+</section>
+<article><div class="head"><h2>02 / 先确定时间，再找内容</h2><span class="pill">已验证 · 优先级高</span></div>
+<p>问“上周三的蓝莓”时，同一个词可能出现在许多天的记录里。先限制日期和可见范围，可以避免相关证据被更常出现的词挤出结果。</p>
+<div class="pair"><div class="block"><h3>过去</h3><div class="node">整句话分词</div><div class="arrow">↓</div><div class="node">所有日期一起排名</div><div class="arrow">↓</div><div class="node note">可能先看到今天的记录</div></div>
+<div class="block after"><h3>现在</h3><div class="node good">确认身份、北京时间和主题</div><div class="arrow">↓</div><div class="split"><div class="node">关键词与原话</div><div class="node">可选语义向量</div></div><div class="arrow">↓</div><div class="node">带来源的结果或明确说明缺少证据</div></div></div>
+<div class="paths"><div><b>入口</b>　<code>/回想 上周三 蓝莓</code></div><div><b>复核</b>　接着问“那前天呢？”</div></div>
+<details><summary>涉及哪些模块</summary><p><code>memory-hybrid/time-window.mjs</code> 划定同一时间段，<code>memory-hybrid/store.mjs</code> 和 <code>message-index/store.mjs</code> 在排名前应用上下界。<code>cue-recall</code> 负责会话中的简短追问。</p></details></article>
+<article><div class="head"><h2>03 / 保留历史，修正当前事实</h2><span class="pill">已验证 · 优先级高</span></div>
+<p>同一个编号对应的文字也会变。事实卡同时核对来源版本和实际事件时间，并优先遵守本人明确确认的内容。</p>
+<div class="pair"><div class="block"><h3>过去</h3><div class="node">周五搬到新城市</div><div class="arrow">↓</div><div class="node">周六才整理周一的聊天</div><div class="arrow">↓</div><div class="node note">旧资料晚到，可能盖掉新说法</div></div>
+<div class="block after"><h3>现在</h3><div class="split"><div class="node">周一的旧依据</div><div class="node">周五的新依据</div></div><div class="arrow">↓</div><div class="node good">比较发生时间，核对版本和对象</div><div class="arrow">↓</div><div class="node">周五的结论生效，旧版本可回查</div></div></div>
+<div class="paths"><div><b>入口</b>　<code>/记忆卡 城市</code></div><div><b>确认</b>　<code>/更正记忆 城市=苏州</code></div></div>
+<details><summary>如何撤回</summary><p>按回复给出的编号发送 <code>/撤回更正 编号</code>。仅允许撤回当前版本，前一版已失去依据时保留当前说法。实现见 <code>fact-cards/evidence.mjs</code> 与 <code>owner-controls.mjs</code>。</p></details></article>
+<article><div class="head"><h2>04 / 让整理失败可以恢复</h2><span class="pill">已验证 · 优先级高</span></div>
+<p>一天可能有许多会话。按会话记录进度，能保留未完成部分，同时避免把其他会话都再提炼一遍。</p>
+<div class="pair"><div class="block"><h3>过去</h3><div class="split"><div class="node">会话甲成功</div><div class="node note">会话乙遇到超时</div></div><div class="arrow">↓</div><div class="node">统一推进当日进度</div><div class="arrow">↓</div><div class="node note">失败片段可能失去重试机会</div></div>
+<div class="block after"><h3>现在</h3><div class="split"><div class="node">甲保存进度</div><div class="node">乙保留原文</div></div><div class="arrow">↓</div><div class="node good">核对文件前缀，只补未完成的部分</div><div class="arrow">↓</div><div class="node">全部成功后才允许清理</div></div></div>
+<div class="paths"><div><b>入口</b>　<code>/记忆体检</code></div><div><b>概览</b>　<code>/小鱼日报</code></div></div>
+<details><summary>故障处理</summary><p><code>features/memory-journal.js</code> 单独保存进度。聊天文件不完整、进度损坏或内容被替换时，会先保护现有记录。短对话、待补写档案及读取错误单独计数。</p></details></article>
+<section class="callout"><h2>优先关注一次真实的整理周期</h2><p>核对前一轮的待处理数量，再观察下一轮是否只补了未完成的部分。涉及个人内容时，先看来源、日期和统计，原话仅在主人明确查询时展示。</p></section>
+<footer><a href="companion-memory.md">命令与验证方法</a>　·　<a href="../benchmark/README.md">基准与评分规则</a>　·　<a href="https://arxiv.org/abs/2410.10813">评估思路参考 LongMemEval</a></footer>
+</main></body></html>

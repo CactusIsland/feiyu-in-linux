@@ -21,7 +21,8 @@ DSH Web (dsh)                          dsh 用户, 127.0.0.1:5043
         └── 通过 api.tool/context/rule/route/on 扩展，不改宿主源码
 
 Caddy                                  caddy 用户, :443
-  └── /panel/*  →  127.0.0.1:5043/aurabot/api/ext/panel/*
+  ├── /panel/*  →  127.0.0.1:5043/aurabot/api/ext/panel/*
+└── /room/*   →  127.0.0.1:5043/aurabot/api/ext/room/*
 ```
 
 只有 Caddy 的 443 对公网开放；DSH、NapCat、面板 admin API 都只监听回环。参考部署里还关闭了 Caddy admin API（`admin off`），SSH 仅密钥登录。
@@ -67,7 +68,7 @@ export default {
 生命周期：
 
 - 宿主启动时扫描 `modules/*/index.mjs`，按目录热加载；文件变化后重新加载，旧实例 dispose。
-- `.aurabot-cache/` 保留最近 3 个版本，只用于热重载回滚，不属于源码。
+- `.aurabot-cache/` 用于模块热重载，加载器会清理旧快照。回滚依赖发布前备份或 Git 版本。
 - 模块可以覆盖内置模块（同 `id`，`useBuiltin: false`）；面板里能看到 `running: user/builtin`、版本和错误。
 - 模块之间用 `api.use('模块 id')` 取导出，不要缓存实例（对方可能被替换）。
 - 所有工具都按 `where.level` 收口：`full` = 主人私聊；群聊/别人私聊默认拿不到敏感工具。
@@ -114,9 +115,9 @@ export default {
 
 ## 7. 面板与鉴权
 
-- Caddy 只把 `/panel/*` 反代到 DSH；其他路径 404。
+- Caddy 只转发面板和小家两个路径前缀到 DSH；其他路径 404。
 - `panel` 模块自己实现 scrypt 密码 + HMAC Cookie（HttpOnly、SameSite=Lax、TTL 7 天）。
-- `auth.json` 只存 salt/hash，权限 600；失败 5 次锁 10 分钟。
+- `auth.json` 包含用户名、盐、口令派生值和会话签名密钥，权限为 600。失败 5 次锁定 10 分钟。
 - `/panel/data` 等接口未登录返回 401。
 
 ## 8. 资源与故障域
@@ -125,7 +126,7 @@ export default {
 
 - `dsh-web`：`MemoryHigh=500M`、`MemoryMax=800M`、`CPUQuota=150%`、`OOMScoreAdjust=-500`。
 - `napcat`：`MemoryHigh=900M`、`MemoryMax=1300M`、`CPUQuota=120%`、`OOMScoreAdjust=200`。
-- `fish-guard.timer` 每 5 分钟检查服务、网关、内存、磁盘；异常通过 NapCat 私聊告警。
+- `fish-guard.timer` 每 5 分钟检查服务、网关、内存、磁盘和备份任务。夜间先记本地日志和待通知事件，清醒后合并通知。模型代理与语音识别检查根据部署情况选择启用。
 - `fish-backup.timer` 每日 04:30 备份数据、配置、SQLite 热备与 Caddy 证书，保留 7 份。
 
 故障域：DSH/NapCat 各自 systemd 重启；Caddy 独立；面板与管理接口只在本机；备份与守护是独立的 systemd timer，不依赖 DSH 进程存活。

@@ -19,7 +19,7 @@ const DAY = 86400_000
 export default {
   id: 'memory-compact',
   name: '记忆压缩带',
-  version: '3.1.0',
+  version: '3.2.0',
   api: 1,
   description: '记忆像人一样：几小时压一次、慢慢淡化、按遗忘曲线真忘；满 100 条压到 50',
 
@@ -399,7 +399,7 @@ export default {
       },
     })
 
-    api.log.info('记忆压缩带 v3 已挂上（压缩 + 淡化 + 遗忘曲线）')
+    api.log.info('记忆压缩带 v3.2.0 已挂上（压缩 + 淡化 + 遗忘曲线）')
     return { runOnce, state: readState }
   },
 }

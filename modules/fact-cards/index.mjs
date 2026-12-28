@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { installOwnerCommands } from './owner-controls.mjs'
+import { sourceTime, revision, sources, unsupported, sameSubject, slotRevisions } from './evidence.mjs'
 import { join } from 'node:path'
 
 const DSH = process.env.DSH_HOME || '/root/.dsh'
@@ -78,7 +79,7 @@ export function normalizeSlot(rawSlot, { strict = false } = {}) {
 export default {
   id: 'fact-cards',
   name: '结构化记忆卡',
-  version: '1.2.0',
+  version: '1.3.0',
   api: 1,
   description: '提炼主人/自己/熟人的结构化偏好与事实槽位，强校验槽位枚举、来源过滤、双时间记录与版本链',
 
@@ -152,17 +153,24 @@ export default {
       return writeJson(FILE, s)
     }
 
+    function usableCard(c) {
+      const index=sources(readJson(MEM_FILE,null))
+      if (!index && c.evidenceIds?.length && !c.confirmed) return false
+      return !unsupported(c,index,load().syncedVersions)
+    }
     function activeCards(filterEntity = '') {
       const st = load()
       const ent = String(filterEntity || '').trim()
-      return (st.cards || []).filter((c) => c && !Number(c.validTo) && (!ent || c.entity === ent || c.entityName === ent))
+      const index=sources(readJson(MEM_FILE,null))
+      return (st.cards || []).filter((c) => c && !Number(c.validTo) && (!ent || c.entity === ent || c.entityName === ent) &&
+        !unsupported(c,index,st.syncedVersions))
     }
 
     /** 新增/合并/顶替一条结构化事实卡，禁止跨槽覆盖，记录 validFrom/validTo 与 recordedAt/invalidatedAt。 */
     const nextId = ()=>'fc-'+randomUUID().slice(0,8)
     const refresh = ()=>{try { api.use?.('memory-hybrid')?.scheduleSync?.('fact-cards') } catch {}}
     const saveError = () => ({ok:false,reason:'write',message:'写入失败，保留原记录。'})
-    function upsertCard({ entity = 'owner', entityName = '', slot = '特征', value, scope = 'owner', action = 'supersede', evidenceId = '', confirmed = false, evidenceAt = 0 }) {
+    function upsertCard({ entity = 'owner', entityName = '', slot = '特征', value, scope = 'owner', action = 'supersede', evidenceId = '', confirmed = false, evidenceAt = 0, evidenceVersion = '' }) {
       const val = String(value || '').replace(/\s+/g, ' ').trim().slice(0, 140)
       const sl = normalizeSlot(slot, { strict: true })
       const { entity: ent, entityName: entName } = normalizeEntity(entity, entityName)
@@ -188,6 +196,7 @@ export default {
           existing.updatedAt = now
           if (evidenceId) existing.evidenceIds = Array.from(new Set([...(existing.evidenceIds || []), evidenceId])).slice(-8)
           if (evidenceAt>0) existing.evidenceAt=evidenceAt
+          if (evidenceId && evidenceVersion) existing.evidenceVersions={...existing.evidenceVersions,[evidenceId]:evidenceVersion}
           if (!save(st)) return saveError()
           try { api.use?.('memory-hybrid')?.scheduleSync?.('fact-cards') } catch {}
           return { ok: true, action: 'merged', card: existing }
@@ -197,6 +206,7 @@ export default {
           existing.updatedAt = now
           if (evidenceId) existing.evidenceIds = Array.from(new Set([...(existing.evidenceIds || []), evidenceId])).slice(-8)
           if (evidenceAt>0) existing.evidenceAt=evidenceAt
+          if (evidenceId && evidenceVersion) existing.evidenceVersions={...existing.evidenceVersions,[evidenceId]:evidenceVersion}
           if (!save(st)) return saveError()
           refresh()
           return { ok: true, action: 'unchanged', card: existing }
@@ -221,6 +231,7 @@ export default {
         invalidatedAt: 0,
         supersedesId: existing ? existing.id : '',
         evidenceIds: evidenceId ? [evidenceId] : [],
+        evidenceVersions: evidenceId && evidenceVersion ? {[evidenceId]:evidenceVersion} : {},
         updatedAt: now,
       }
       st.cards.push(card)
@@ -292,7 +303,9 @@ export default {
       syncing = true
       try {
         const oqq = ownerQQ()
-        const raw = readJson(MEM_FILE, { items: [] })
+        const raw = readJson(MEM_FILE, null)
+        const before=sources(raw)
+        if (!before) return {ok:false,processed:0,applied:0,message:'未取得原始资料，保留现有卡片'}
         const items = (Array.isArray(raw) ? raw : (raw.items || [])).filter((m) => {
           if (!m || m.invalidAt || !m.text) return false
           if (/^(?:我新增了能力|我的新命令|这条是用来验证)/.test(String(m.text).trim())) return false
@@ -308,8 +321,33 @@ export default {
         })
         const st = load()
         const seen = new Set(st.syncedMemIds || [])
+        const versions={...(st.syncedVersions||{})}
+        let changed=false
+        // Adopt an existing installation without re-sending its entire archive to a model.
+        for (const id of seen) {
+          const item=before.live.get(String(id))
+          if (item && !versions[id] && !(sourceTime(item)>Number(st.lastSyncAt||Date.now()))) {
+            versions[id]=revision(item)
+            changed=true
+          }
+        }
+        for (const c of st.cards) {
+          if (!c.validTo && unsupported(c,before,versions)) {
+            c.validTo=Date.now()
+            c.invalidatedAt=c.validTo
+            c.invalidReason='source-replaced'
+            changed=true
+          }
+        }
+        if (changed) {
+          st.syncedVersions=versions
+          if (!save(st)) return {...saveError(),processed:0,applied:0}
+          refresh()
+        }
+        const originalSlots=slotRevisions(st.cards)
         const candidates = items
-          .filter((m) => !seen.has(String(m.id)) && (['fact', 'preference'].includes(String(m.type)) || Number(m.importance) >= 0.55))
+          .filter(m=>m.id && !before.invalid.has(String(m.id)) && (!seen.has(String(m.id)) || versions[m.id]!==revision(m)) &&
+            (['fact','preference'].includes(String(m.type)) || Number(m.importance)>=0.55))
           .slice(0, Number(opts.batch) || 8)
         if (!candidates.length) return { ok: true, processed: 0, applied: 0, activeCount: activeCards().length }
 
@@ -337,13 +375,15 @@ export default {
         // Model extraction is asynchronous. Reject invented ids, changed source text and revoked evidence.
         if (api.config().memory?.enabled===false || api.settings().enabled===false) return {ok:false,processed:0,applied:0,message:'已关闭'}
         const current = readJson(MEM_FILE, null)
-        const latest = new Map((Array.isArray(current) ? current : current?.items || [])
-          .filter(x=>x?.id&&!x.invalidAt).map(x=>[String(x.id),x]))
+        const currentSources=sources(current)
+        if (!currentSources) return {ok:false,processed:0,applied:0,message:'依据读取失败，稍后重试'}
+        const latest=currentSources.live
+        const currentSlots=slotRevisions(load().cards)
         const evidence = new Map(candidates.filter(x=>{
           const v=latest.get(String(x.id))
-          return x.id && v && ['text','chatId','scope','about','source','at','updatedAt'].every(k=>v[k]===x[k])
+          return x.id && v && !currentSources.invalid.has(String(x.id)) && revision(v)===revision(x)
         }).map(x=>[String(x.id),x]))
-        const timeOf = x => Number(x?.at || x?.updatedAt) || 0
+        const timeOf = sourceTime
         const ordered = parsed.filter(x=>evidence.has(String(x?.memId||'').trim()))
           .sort((a,b)=>timeOf(evidence.get(String(a.memId).trim()))-timeOf(evidence.get(String(b.memId).trim())))
         let applied = 0
@@ -357,6 +397,12 @@ export default {
             continue
           }
           if (typeof it.value !== 'string' || !it.value.trim() || !it.slot) continue
+          if (!sameSubject(it)) continue
+          const slotKey=normalizeEntity(it.entity,it.entityName).entity+'\n'+normalizeSlot(it.slot,{strict:true})
+          if (originalSlots.get(slotKey)!==currentSlots.get(slotKey)) {
+            handledIds.add(mid)
+            continue
+          }
           const basis=evidence.get(mid)
           if (!timeOf(basis) && activeCards(it.entity || 'owner').some(c=>c.slot===normalizeSlot(it.slot))) {
             handledIds.add(mid)
@@ -371,6 +417,7 @@ export default {
             action: it.action === 'merge' ? 'merge' : 'supersede',
             evidenceId: mid,
             evidenceAt: timeOf(basis),
+            evidenceVersion: revision(basis),
           })
           if (r.ok) applied++
           if (r.ok || r.reason === 'stale-evidence' || r.reason === 'confirmed') handledIds.add(mid)
@@ -383,6 +430,8 @@ export default {
 
         const stAfter = load()
         stAfter.syncedMemIds = Array.from(new Set([...(stAfter.syncedMemIds || []), ...handledIds])).slice(-3000)
+        for (const id of handledIds) versions[id]=revision(evidence.get(id))
+        stAfter.syncedVersions=Object.fromEntries(stAfter.syncedMemIds.filter(id=>versions[id]).map(id=>[id,versions[id]]))
         stAfter.lastSyncAt = Date.now()
         if (!save(stAfter)) return {...saveError(),processed:0,applied}
         return { ok: true, processed: handledIds.size, applied, activeCount: activeCards().length }
@@ -391,11 +440,12 @@ export default {
       }
     }
 
-    installOwnerCommands(api,{load,save,normalizeSlot,validSlots:VALID_SLOTS,upsertCard,nextId,refresh})
+    installOwnerCommands(api,{load,save,normalizeSlot,validSlots:VALID_SLOTS,upsertCard,nextId,refresh,usableCard})
+    const authorized = where => api.config().memory?.enabled!==false && api.settings().enabled!==false &&
+      where?.level==='full' && where.chat?.kind==='private' && !!ownerQQ() &&
+      where.chat.chatId==='private:'+ownerQQ() && String(where.chat.userId||'')===ownerQQ()
     api.tool((where) => {
-      if (!where || where.level !== 'full' || where.chat?.kind !== 'private' || !ownerQQ() ||
-          where.chat.chatId !== 'private:'+ownerQQ() ||
-          (where.chat.userId && String(where.chat.userId)!==ownerQQ())) return []
+      if (!authorized(where)) return []
       return api.defineTool({
         name: 'fact_update',
         description: '更新或废止一条关于主人/自己/熟人的核心长期事实卡（如搬家、改口味、换称呼、改设定），同槽位旧事实会自动标为过时不再冲突。',
@@ -408,6 +458,7 @@ export default {
         },
         required: ['entity_name', 'slot'],
         execute: async ({ entity_name, slot, value = '', action = 'replace', scope = 'owner' }) => {
+          if (!authorized(where)) return {ok:false,message:'当前记忆关闭或会话不匹配。'}
           const en = String(entity_name || '').trim()
           const entity = /^(主人|我|owner)$/i.test(en) ? 'owner' : /^(自己|大肥鱼|self)$/i.test(en) ? 'self' : `person:${en}`
           if (action === 'expire') {
@@ -480,7 +531,7 @@ export default {
     })
 
     api.every(Math.max(1, Number(api.settings().syncHours) || 6) * HOUR, () => { syncFromMemories().catch(() => {}) }, '结构化记忆卡增量提炼')
-    api.log.info('结构化记忆卡 v1.2.0 已挂上（证据校验、主人更正与撤回）')
+    api.log.info('结构化记忆卡 v1.3.0 已挂上（证据校验、主人更正与撤回）')
     return { upsertCard, expireCard, activeCards, syncFromMemories, normalizeSlot, VALID_SLOTS }
   },
 }

@@ -44,3 +44,4 @@ tools/bili-data/node_modules/
 !aurabot-src/src/modules/purpose/
 !aurabot-src/src/modules/imagegen/
 !aurabot-src/src/modules/stickers/
+tests/today-previews/

@@ -44,7 +44,7 @@ function clampInt(value, min, max, fallback) {
 export default {
   id: MODULE_ID,
   name: '消息索引',
-  version: '1.0.1',
+  version: '1.1.0',
   api: 1,
   description: '把历史聊天记录索引进 SQLite（FTS5 中文分词），供 memory_search / cue-recall / world 毫秒检索',
   defaults: { days: DEFAULT_DAYS },

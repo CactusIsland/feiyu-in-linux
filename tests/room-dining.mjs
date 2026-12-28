@@ -29,7 +29,7 @@ function setup({time=at('11:00'), state={}, settings={}, auto={}, dishes={}, pan
     static now(){return now}
   }
   const env = () => ({
-    Date:Clock,join:posix.join,URL,process:{env:{DSH_HOME:'/mock'}},mkdirSync:noop,existsSync:f=>files.has(f),
+    Date:Clock,join:posix.join,URL,fileURLToPath:url=>url.pathname,process:{env:{DSH_HOME:'/mock'}},mkdirSync:noop,existsSync:f=>files.has(f),
     readFileSync:f=>{if(!files.has(f))throw Error(f);return files.get(f)},writeFileSync:(f,v)=>files.set(f,v),
     renameSync:(f,t)=>{files.set(t,files.get(f));files.delete(f)},
   })

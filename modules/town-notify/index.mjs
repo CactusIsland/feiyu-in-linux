@@ -22,8 +22,9 @@ const midnight = ms => Math.floor((ms + 8 * HOUR) / 86400_000) * 86400_000 - 8 *
 const todayKey = (ms = Date.now()) => new Date(ms + 8 * HOUR).toISOString().slice(0, 10)
 const fresh = (ts, now) => Number.isFinite(ts) && ts > now - RETENTION && ts <= now
 const normal = text => String(text ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
-const marks = new Set(['uncertain', 'partial', 'silent', 'duplicate', 'exhausted'])
+const marks = new Set(['uncertain', 'partial', 'silent', 'duplicate', 'exhausted', 'omitted'])
 const label = {
+  omitted:'本次简报未入选',
   uncertain: '投递待确认', partial: '仅部分送达', silent: '当时选择沉默', duplicate: '已合并相近话题',
   exhausted: '多次发送失败', failed: '没有获得回执', quiet: '休息中', composing: '正在整理', sending: '投递待确认',
 }
@@ -70,8 +71,9 @@ function mergeSimilar(items, same) {
       prior.ts = item.ts
       prior.urgent ||= item.urgent
       prior.n++
+      prior.members.push(item)
       if (item.text.length > prior.text.length) prior.text = item.text
-    } else result.push({ ...item, n: 1 })
+    } else result.push({ ...item, n: 1, members:[item] })
   }
   return result.sort((a, b) => a.ts - b.ts)
 }
@@ -338,7 +340,9 @@ export default {
           if (topics.used(row.text)) { row.hold = 'duplicate'; folded = true }
         }
         if (folded) saveState(st)
-        const freshItems = eligible.filter(row => !row.hold)
+        const candidates = eligible.filter(row => !row.hold)
+        const retryBatch = st.attempt?.stage==='failed' && candidates.filter(row=>row.ts<=st.attempt.through)
+        const freshItems = retryBatch?.length ? retryBatch : candidates
         if (!freshItems.length) return skip('duplicate')
         const items = ranked(mergeSimilar(freshItems, topics.same), 12)
         const minGap = items.some(x => x.urgent) ? settings.notableMinMinutes || 3 : settings.minIntervalMinutes || 15
@@ -378,7 +382,7 @@ export default {
         acknowledged = ack?.sent > 0
         if (!acknowledged || ack.status !== 'sent') {
           if (acknowledged) st.lastPartialAt = Date.now()
-          if (acknowledged || !ack) hold(st, through, acknowledged ? 'partial' : 'uncertain')
+          if (acknowledged || !ack || ack.uncertain) hold(st, through, acknowledged ? 'partial' : 'uncertain')
           else if (attempt >= 3) hold(st, through, 'exhausted')
           else { stage('failed'); return skip('failed') }
           saveState(st)
@@ -388,7 +392,9 @@ export default {
         st.lastSentAt = Date.now()
         st.sentToday++
         // 小镇日记本身会滚动。仅保留限时的本地事件摘要，方便主人回看。
-        const confirmed = st.pending.filter(row => !row.hold && row.ts <= through)
+        const delivered = new Set(items.flatMap(item=>item.members))
+        for (const row of freshItems) if (!delivered.has(row)) row.hold='omitted'
+        const confirmed = st.pending.filter(row => !row.hold && delivered.has(row))
         st.archive = recentItems([...st.archive, ...confirmed], st.lastSentAt).slice(-MAX_PENDING)
         st.pending = st.pending.filter(row => row.hold || row.ts > through)
         st.attempt = null

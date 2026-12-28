@@ -47,7 +47,7 @@ BILI_DATA_DIR=/opt/bili-data node login.mjs
 /opt/bili-data/.venv/bin/python vlog.py '{"text":"今天想说的内容","out":"/opt/bili-data/videos/test.mp4","bg":"/path/to/cover.jpg"}'
 ```
 
-新布局：全屏模糊底 + 顶部主图 + 底部文字区；`bg` 可选，不填从图库随机取。左上角品牌名可用 `BILI_BRAND` 覆盖（默认 `仙肥鱼`）。
+新布局：全屏模糊底 + 顶部主图 + 底部文字区；`bg` 可选，不填从图库随机取。左上角品牌名可用 `BILI_BRAND` 覆盖（默认 `大肥鱼`）。
 
 依赖：
 
@@ -81,7 +81,7 @@ BILI_DATA_DIR=/opt/bili-data node login.mjs
 | `BILI_PYTHON` | `$BILI_DATA_DIR/.venv/bin/python` | 运行 vlog/upload/my_videos 的 Python |
 | `BILI_IMAGE_DIR` | `$DSH_HOME/plugins-data/aurabot/imagegen` | vlog 背景图目录 |
 | `BILI_TTS_URL` | 本机豆包 TTS | vlog 配音接口 |
-| `BILI_BRAND` | `仙肥鱼` | vlog 左上角品牌名 |
+| `BILI_BRAND` | `大肥鱼` | vlog 左上角品牌名 |
 | `SEND_MEDIA_BIN` | 空 | 可选：自定义发视频脚本；不填用 `api.sendFile` |
 
 ## 安全

@@ -13,7 +13,7 @@
 export default {
   id: 'memory-scope',
   name: '记忆作用域',
-  version: '1.1.0',
+  version: '1.2.0',
   api: 1,
   description: '群聊/别人私聊只召回本聊天的记忆并按实际注入记命中与冷却，挡住内置全库召回串隐私',
 

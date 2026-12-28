@@ -13,7 +13,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test \"../tests/fishplus/*.test.mjs\" \"../tests/continuity-replay.mjs\" \"../tests/town-delivery.mjs\" \"../tests/today-panel.test.mjs\" \"../tests/memewiki.test.mjs\" \"../tests/qzone-quiet.test.mjs\" \"../tests/life-sync.test.mjs\" && node ../tests/room-dining.mjs ../modules Asia/Shanghai && node ../tests/qq-delivery.mjs && node ../tests/wallet.mjs"
   },
   "dsh": {
     "bundle": {

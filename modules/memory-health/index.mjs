@@ -37,7 +37,7 @@ function countLines(p) {
 export default {
   id: 'memory-health',
   name: '记忆健康自检',
-  version: '1.0.0',
+  version: '1.1.0',
   api: 1,
   description: '定期体检记忆同步滞后、向量积压/上限、冷库增长、提醒失败堆积与公开池异常，提供 /report 一键快照',
 
@@ -276,7 +276,7 @@ export default {
 
     api.later(90_000, () => { periodicCheck().catch(() => {}) })
     api.every(Math.max(1, Number(api.settings().checkHours) || 6) * 3600_000, () => { periodicCheck().catch(() => {}) }, '记忆系统健康体检')
-    api.log.info('记忆健康自检 v1.0.0 已挂上（/report 与每 6 小时自检）')
+    api.log.info('记忆健康自检 v1.1.0 已挂上（/report 与每 6 小时自检）')
     return { checkHealth, collectMetrics }
   },
 }

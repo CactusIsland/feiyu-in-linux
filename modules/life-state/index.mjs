@@ -163,9 +163,13 @@ export default {
       if (boundary > at && !isAsleep(boundary)) return boundary
       return plan.start === plan.end ? 0 : nextClock(Math.max(at, boundary || 0), plan.end)
     }
+    function syncBoundary() {
+      // 在两次定时检查之间读取身体，也要结算同一条睡醒边界并同步小家。
+      if (Boolean(state.asleep) !== isAsleep() || (state.sleepOverride?.until && Date.now() >= state.sleepOverride.until)) catchUp()
+    }
     function currentState() {
-      const asleep = isAsleep()
-      return asleep === state.asleep ? state : { ...state, asleep }
+      syncBoundary()
+      return state
     }
     function syncRoom() {
       try { api.use('room')?.syncBody?.(true) } catch (error) { api.log.warn('同步小家失败：' + error.message) }
@@ -236,6 +240,7 @@ export default {
 
     function contextLine() {
       if (!cfg().enabled) return ''
+      syncBoundary()
       // 仅在极端状态（真睡着/极度困倦/极度饥饿）才轻量提示，平时不往上下文里硬塞饥饿状态
       if (!state.asleep && state.hunger < 85 && state.energy > 12) return ''
       const l = label()
@@ -247,6 +252,7 @@ export default {
     api.rule(() => '不要主动报精力或饥饿数值，对方没问起吃喝就别动不动扯自己饿了或正在做饭。')
 
     function feed(chatId, opts = {}) {
+      syncBoundary()
       const food = String(opts.food || '白米饭').trim().slice(0, 24) || '白米饭'
       const source = ['body', 'ai', 'owner'].includes(opts.src) ? opts.src : 'owner'
       const clip = opts.clip || (food.includes('白米饭') ? '吃白饭' : '吃午餐')
@@ -295,6 +301,7 @@ export default {
     }
 
     function statusText() {
+      syncBoundary()
       const l = label()
       return `精力 ${Math.round(state.energy)}/100（${l.energy}），肚子 ${Math.round(state.hunger)}/100（${l.hunger}），现在${state.asleep ? '在睡' : '醒着'}；作息 ${cfg().sleepStart} - ${cfg().sleepEnd}。`
     }
@@ -326,9 +333,7 @@ export default {
     api.route('/wake', async () => wake())
 
     api.every(10 * 60_000, catchUp, '作息与身体')
-    api.every(30_000, () => {
-      if (Boolean(state.asleep) !== isAsleep() || (state.sleepOverride?.until && Date.now() >= state.sleepOverride.until)) catchUp()
-    }, '作息边界')
+    api.every(30_000, syncBoundary, '作息边界')
     api.later(60_000, catchUp)
     catchUp()
     api.log.info('作息与身体已挂上（精力/饥饿/睡眠，只影响语气）')

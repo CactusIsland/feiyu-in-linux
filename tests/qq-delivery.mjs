@@ -31,10 +31,12 @@ function fixture() {
   const calls=[], history=[], activity=[], outcomes=[], hooks={}, state={asleep:false,muted:false,tts:true}
   const env = {
     hooks, getConfig: () => cfg, log, AsyncLocalStorage, captureStore: new AsyncLocalStorage(),
-    onebot: { call: async (method,args) => {
+    onebot: { call: async (method,args,options) => {
+      state.lastOptions=options
       calls.push(method)
       const ok=outcomes.length?outcomes.shift():'ok'
-      if (ok==='error') throw Error('offline')
+      if (ok==='timeout') throw Object.assign(Error('timeout'),{transport:true})
+    if (ok==='error') throw Error('offline')
       return ok==='ok'?{ message_id: calls.length }:ok
     } },
     tts:{ speak:async()=>{ if (!state.tts) throw Error('tts');return { file:'mock', engine:'tts' }} },
@@ -90,6 +92,14 @@ const chat='private:1'
     check((await hub.deliver(chat,'被动回复')).status,'sent','reactive '+t)
   }
   now=time('11:00')
+  outcomes.push(null,{},'timeout')
+  for(let i=0;i<3;i++){
+    const unconfirmed=await hub.deliver(chat,'只发一次',{proactive:true})
+    check(unconfirmed.uncertain,true,'missing or timed-out ACK')
+    check(state.lastOptions?.retries,0,'no blind retransmission')
+  }
+  await hub.deliver(chat,'被动回复保留默认重试')
+  check(state.lastOptions?.retries,undefined,'reactive defaults')
   state.asleep=true
   const old=calls.length
   await hub.runProactive(()=>hub.sendText(chat,'免打扰'))

@@ -50,7 +50,10 @@ try_restart() {
 }
 
 # 服务状态检查（仅对 inactive/failed 执行节流重启；activating 等过渡态只告警不踢）
-for s in napcat dsh-web caddy llm-proxy asr; do
+services=(napcat dsh-web caddy)
+if [ "${FISH_CHECK_LLM:-0}" = 1 ]; then services+=(llm-proxy); fi
+if [ "${FISH_CHECK_ASR:-0}" = 1 ]; then services+=(asr); fi
+for s in "${services[@]}"; do
   st=$(systemctl show -p ActiveState --value "$s" 2>/dev/null || echo "unknown")
   case "$st" in
     active) ;;
@@ -87,10 +90,16 @@ except Exception:
 }
 GW=$(probe "$DSH_API/aurabot/api/state" gateway)
 [ "$GW" = connected ] || alert gateway "QQ 网关状态异常 (${GW:-无响应})"
-LLM=$(probe "$LLM_PROXY_URL" health)
-ASR=$(probe "$ASR_URL" health)
-[ "$LLM" = healthy ] || alert http-5055 "模型代理检查失败 (${LLM:-无响应})"
-[ "$ASR" = healthy ] || alert http-8000 "语音识别检查失败 (${ASR:-无响应})"
+LLM=disabled
+ASR=disabled
+if [ "${FISH_CHECK_LLM:-0}" = 1 ]; then
+  LLM=$(probe "$LLM_PROXY_URL" health)
+  [ "$LLM" = healthy ] || alert http-5055 "模型代理检查失败 (${LLM:-无响应})"
+fi
+if [ "${FISH_CHECK_ASR:-0}" = 1 ]; then
+  ASR=$(probe "$ASR_URL" health)
+  [ "$ASR" = healthy ] || alert http-8000 "语音识别检查失败 (${ASR:-无响应})"
+fi
 for job in fish-backup logrotate; do
   if systemctl is-failed --quiet "$job.service"; then
     alert "$job" "$job 最近一次执行失败"
@@ -116,6 +125,10 @@ def write_atomic(path,obj):
 
 def asleep(now):
     if now.hour < 9 or (now.hour,now.minute) >= (23,30): return True
+    try:
+        cfg=json.loads((base/'config.json').read_text(encoding='utf8'))
+        if cfg.get('enabled') is not True or cfg.get('dryRun') is not False: return True
+    except (OSError,ValueError,TypeError,AttributeError): return True
     body=base/'modules-data/life-state/state.json'
     try: return json.loads(body.read_text())['asleep'] is not False
     except (OSError,ValueError,KeyError,TypeError): return True

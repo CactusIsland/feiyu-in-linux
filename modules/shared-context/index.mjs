@@ -15,7 +15,7 @@ const LINE_CHARS = 42
 export default {
   id: 'shared-context',
   name: '共享上下文',
-  version: '1.0.1',
+  version: '1.1.0',
   api: 1,
   description: '只有主人私聊能参考其他会话的近期摘要，群之间不自动传递聊天原文',
   defaults: { maxChars: 420 },
@@ -89,7 +89,7 @@ export default {
       return { ok: true, digest: digest(String(q.exclude || ''), chat), items: load().items.length }
     })
 
-    api.log.info('共享上下文已挂上（跨聊天近期对话互通，落盘不随重置丢）')
+    api.log.info('共享上下文已挂上（仅主人私聊可见，按会话分区）')
     return { digest }
   },
 }

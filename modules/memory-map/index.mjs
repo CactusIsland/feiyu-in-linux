@@ -31,7 +31,7 @@ function parseIds(text) {
 export default {
   id: 'memory-map',
   name: '记忆图谱',
-  version: '1.0.0',
+  version: '1.0.1',
   api: 1,
   description: '她记得谁、什么关系、哪些永不遗忘、哪些快忘了；给记忆压缩带提供保护名单',
   panel: true,

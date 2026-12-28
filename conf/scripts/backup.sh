@@ -20,7 +20,7 @@ import json,os,pathlib,sqlite3,sys,time
 from contextlib import closing
 Path=pathlib.Path
 root,work,phase=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
-base_names='memewiki/memes.db,memory-hybrid/hybrid.db,message-index/messages.db'
+base_names='memory-hybrid/hybrid.db,message-index/messages.db'
 required={'aurabot/modules-data/'+x.strip() for x in os.getenv('FISH_REQUIRED_DBS',base_names).split(',') if x.strip()}
 if not required: raise RuntimeError('empty required database list')
 def fail(e): raise e

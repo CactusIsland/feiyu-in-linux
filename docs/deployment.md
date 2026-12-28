@@ -30,7 +30,7 @@ which dsh
 dsh --version
 ```
 
-把 `DSH_HOME` 指到 `/var/lib/dsh`，并准备 web profile。参考实现的 profile 目录是：
+先执行 `export DSH_HOME=/var/lib/dsh`。把 `DSH_HOME` 指到 `/var/lib/dsh`，并准备 web profile。参考实现的 profile 目录是：
 
 ```text
 /var/lib/dsh/profiles/web/
@@ -44,7 +44,7 @@ dsh --version
 $DSH_HOME/profiles/web/node_modules/dsh-aurabot-qq/
 ```
 
-或者按上游 README 安装 `dsh-aurabot-qq` 1.1.24。确认 `package.json` 的 `main` 是 `src/host.js`，并在 DSH 的 profile 里启用这个插件。
+使用本仓库的宿主代码并检查 `package.json` 的 `main` 为 `src/host.js`。投递回执、统一作息和记忆整理依赖本分支接口。在 DSH 的 profile 里启用这个插件，并确认运行服务明确设置了 `DSH_HOME`。
 
 ## 4. 安装自定义模块
 
@@ -73,7 +73,7 @@ sudo chmod 640 $DSH_HOME/plugins-data/aurabot/config.json
 
 - `botQQ`、`ownerQQ`
 - `allow.private` / `allow.groups`
-- `snowluma.httpToken` / `wsToken`（如果用 SnowLuma）
+- `snowluma.httpToken` 和 `snowluma.wsToken` 与所用网关对应，NapCat OneBot 也使用这两个字段。守护脚本单独使用本机令牌文件。
 - `bridge.token`（如果用桥接）
 - 模型 provider / model
 - `imageGen` / `bili` / `heybox` / `song` 的密钥（不用就保持空）
@@ -82,7 +82,8 @@ sudo chmod 640 $DSH_HOME/plugins-data/aurabot/config.json
 
 ```json
 {
-  "dryRun": false,
+  "enabled": false,
+  "dryRun": true,
   "security": { "dangerConfirm": true },
   "diary": { "visibility": "friends" },
   "speakUp": { "enabled": false },
@@ -93,7 +94,7 @@ sudo chmod 640 $DSH_HOME/plugins-data/aurabot/config.json
 }
 ```
 
-首次上线建议先把 `dryRun` 设为 `true`，确认回复内容后再关。
+先保持关闭并核对机器人账号和本人私聊范围。完成试运行后再开启实际投递。
 
 ## 5.5 抖音（可选，高风险，默认关闭）
 
@@ -143,6 +144,8 @@ OneBot 11 配置：
 
 ## 7. systemd
 
+先核对两份服务文件中的用户名、可执行文件路径、账号、工作目录和占位字段，再安装并启动。
+
 ```bash
 sudo cp conf/systemd/dsh-web.service /etc/systemd/system/
 sudo cp conf/systemd/napcat.service /etc/systemd/system/
@@ -166,6 +169,12 @@ sudo systemctl enable --now dsh-web napcat
 
 ## 8. Caddy 面板
 
+请在**首次开放站点前**以运行 DSH 的账号初始化面板。命令从终端隐式读取两次密码，不接受明文密码参数，不会覆盖现有账号。示例配置关闭了 Caddy 管理接口，需在配置校验成功后重启。已有部署不要重新初始化。
+
+```sh
+sudo -u dsh env DSH_HOME=/var/lib/dsh python3 tools/init_panel.py --user YOUR_PANEL_USER
+```
+
 ```bash
 sudo cp conf/caddy/Caddyfile.example /etc/caddy/Caddyfile
 sudo mkdir -p /etc/caddy/certs
@@ -175,16 +184,17 @@ sudo openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
   -subj "/CN=YOUR_DOMAIN_OR_IP"
 sudo chown -R caddy:caddy /etc/caddy/certs
 sudo chmod 600 /etc/caddy/certs/panel.key
-sudo systemctl reload caddy
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl restart caddy
 ```
 
-访问 `https://YOUR_DOMAIN_OR_IP/panel/ui`，首次设置面板账号密码。`panel` 模块会把 scrypt 哈希写到：
+初始化完成再访问 `https://YOUR_DOMAIN_OR_IP/panel/ui`。小家复用面板登录。账号验证数据保存在以下位置。
 
 ```text
 $DSH_HOME/plugins-data/aurabot/modules-data/panel/auth.json   (600)
 ```
 
-未登录访问 `/panel/data` 应返回 401。
+未登录访问 `/panel/data` 与 `/room/` 均应返回 401。示例只转发这两个前缀，DSH 内部接口保持在回环地址。
 
 ## 9. 防火墙与 SSH
 
@@ -209,16 +219,21 @@ sudo systemctl reload ssh
 
 ## 10. 守护与备份
 
+完成实际收发验证后再启用守护任务。它独立于聊天回复，可按告警条件发给已配置的主人。先验证收件人、网关和辅助服务，避免误报。
+
 ```bash
 sudo mkdir -p /opt/fish/scripts /opt/fish/backup
 sudo cp conf/scripts/guard.sh conf/scripts/backup.sh /opt/fish/scripts/
 sudo chmod 755 /opt/fish/scripts/*.sh
 sudo chmod 700 /opt/fish/backup
+sudo install -m 0644 conf/logrotate/dafeiyu /etc/logrotate.d/dafeiyu
+sudo logrotate --debug /etc/logrotate.conf
 sudo systemctl enable --now fish-guard.timer fish-backup.timer
 ```
 
 - `guard.sh`：每 5 分钟检查 `napcat/dsh-web/caddy`、QQ 网关、可用内存、磁盘；异常通过 NapCat 私聊告警。
-- `backup.sh`：每日 04:30 备份数据、会话、配置、SQLite 热备、Caddy 证书；保留 7 份；文件 600。
+- `backup.sh` 在 04:30 备份并保留 7 份。默认必须有混合检索与消息索引两个库。按需用服务环境变量 `FISH_REQUIRED_DBS` 指定完整的必需库清单，用逗号分隔，例如 `memory-hybrid/hybrid.db,message-index/messages.db,memewiki/memes.db`。先启动模块创建本地数据，清单以外的数据库也会被备份。
+- 开源配置中语音识别和模型代理为选配。部署相应服务后可给守护服务设置 `FISH_CHECK_ASR=1`、`FISH_CHECK_LLM=1` 并核实 `ASR_URL`、`LLM_PROXY_URL` 返回成功状态和 `ok=true`。没有单独安装这两项服务时保持默认关闭。
 - 备份包含密钥和聊天数据，必须异地再存一份（COS/S3/另一台机器），并定期演练恢复。
 
 ## 11. 验证
@@ -238,5 +253,5 @@ tail -n 50 /var/log/napcat.log
 
 1. 先触发一次备份：`sudo systemctl start fish-backup`。
 2. 替换 `modules/` 下的模块文件；热加载会自动生效。
-3. 看 `journalctl -u dsh-web` 是否有模块加载失败；`.aurabot-cache/` 保留最近 3 个版本，可手动回滚。
+3. 查看 `journalctl -u dsh-web` 和 `tail -n 50 /var/log/dsh-web.log`。加载器会清理旧缓存，需要回滚时使用发布前备份或 Git 里的上一个完整版本。
 4. 大版本升级 DSH 前，先在测试目录验证 `node --check` 和模块 API 兼容性。

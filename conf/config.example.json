@@ -389,7 +389,7 @@
       "hungerSleepGainPerHour": 1.2,
       "feedHunger": 25,
       "feedEnergy": 8,
-      "feedGif": true
+      "feedGif": false
     },
     "memory-archive": {
       "enabled": true,

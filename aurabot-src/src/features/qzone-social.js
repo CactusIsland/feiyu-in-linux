@@ -4,7 +4,8 @@
 import { dataDir, readJson, writeJson } from '../core/store.js'
 import { isSilence, stripMarkdown } from '../chat/reply.js'
 
-const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const beijing = () => new Date(Date.now() + 8 * 3600_000)
+const dayKey = () => beijing().toISOString().slice(0, 10)
 
 /** 模型写的评论：去掉 Markdown、只要第一段、限长；不想评返回 ''。 */
 export function cleanComment(text, max = 60) {
@@ -57,13 +58,18 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
   const load = () => readJson(file(), () => ({ day: '', count: 0, lastRun: 0, replied: {}, seen: [], watch: [], history: [] }))
   const save = (s) => writeJson(file(), s)
   let busy = false
+  // run 互斥。只有定时巡看受作息限制，面板明确发起的操作保持原行为。
+  let automatic = false
+  const paused = () => automatic && (!getConfig().enabled || !getConfig().qzoneSocial.enabled || hub.isProactiveQuiet())
+  const writeOptions = timeoutMs => ({ timeoutMs, ...(automatic && { retries: 0 }) })
 
   const self = () => String(hub.selfId || getConfig().botQQ)
   const owner = () => getConfig().ownerName || '主人'
 
   async function write(prompt) {
-    const out = await hub.runSystemTurn('qzone-social', 'QQ · 空间互动', `【空间互动，不是聊天，这一轮不会发到聊天里】\n${prompt}\n\n只输出评论正文本身，一两句、口语、不超过 40 个字，别加引号和前缀；不想评就只回 [沉默]。`, { timeoutMs: 120000 })
-    return cleanComment(out)
+    if (paused()) return ''
+    const out = await hub.runSystemTurn('qzone-social', 'QQ · 空间互动', `【空间互动，不是聊天，这一轮不会发到聊天里】\n${prompt}\n\n只输出评论正文本身，一两句、口语、不超过 40 个字，别加引号和前缀；不想评就只回 [沉默]。`, { timeoutMs: 120000, noTools: automatic })
+    return paused() ? '' : cleanComment(out)
   }
 
   function record(s, item, counts = true) {
@@ -73,27 +79,29 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
   }
 
   async function sendComment(tid, content, targetUin) {
+    if (paused()) return false
     const cfg = getConfig()
     if (cfg.dryRun) {
       log.info(`试运行：本来要在空间评论（${targetUin || '自己'} / ${tid}）：${content}`)
       return true
     }
-    await onebot.call('comment_qzone', { tid, content, ...(targetUin ? { target_uin: Number(targetUin) } : {}) }, { timeoutMs: 30000 })
+    await onebot.call('comment_qzone', { tid, content, ...(targetUin ? { target_uin: Number(targetUin) } : {}) }, writeOptions(30000))
     log.info(`空间评论（${targetUin || '自己的说说'}）：${content}`)
     return true
   }
 
   /** 回复自己说说下别人的新评论。 */
   async function replyOwn(s, budget) {
+    if (paused()) return 0
     let done = 0
     const list = await onebot.call('get_qzone_msg_list', { num: 5 }, { timeoutMs: 20000 })
     for (const m of list?.msglist || []) {
-      if (done >= budget) break
+      if (paused() || done >= budget) break
       if (!(m.comment_num > 0) || Date.now() / 1000 - m.time > 3 * 86400) continue
       const d = await onebot.call('get_qzone_msg_detail', { tid: m.tid, num: 30 }, { timeoutMs: 20000 })
       const handled = new Set(s.replied[m.tid] || [])
       for (const c of d?.comments || []) {
-        if (done >= budget) break
+        if (paused() || done >= budget) break
         const t = pendingInThread(c, self(), handled)
         if (!t.pending.length) continue
         for (const id of t.pending.map((x) => x.id)) handled.add(id) // 这一串新消息只回一次，回不回都不再看
@@ -109,7 +117,7 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
           (others.length ? `这条说说下面大家的评论：\n${others.join('\n')}\n\n` : '') +
           `你要回的是这一串：\n${thread}\n\n${last.name} 刚刚说了新的话，结合说说内容和上面的评论，用你的口气接着回 TA 一句。${ownerNote}`)
         if (!text) continue
-        await sendComment(m.tid, `回复 ${last.name}：${text}`)
+        if (!await sendComment(m.tid, `回复 ${last.name}：${text}`)) break
         memory?.addEvent?.({ text: `在空间回复了${last.name}的评论：${text}`, about: String(last.uin), aboutName: last.name, tags: ['空间'], importance: 0.25 })
         record(s, { kind: 'reply', who: last.name, post: String(m.content).slice(0, 30), text })
         done++
@@ -124,12 +132,13 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
 
   /** 逛好友动态：每条说说只判断一次，按概率点赞、评论。 */
   async function browseFriends(s, budget) {
+    if (paused()) return 0
     const c = getConfig().qzoneSocial
     let done = 0
     const res = await onebot.call('get_qzone_feeds', { count: 15 }, { timeoutMs: 20000 })
     const seen = new Set(s.seen)
     for (const f of pickFeeds(res?.feeds, self())) {
-      if (done >= budget) break
+      if (paused() || done >= budget) break
       if (seen.has(f.key)) continue
       seen.add(f.key)
       const brief = String(f.html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim()
@@ -148,17 +157,22 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
         content = String(f.html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim()
       }
       images = (String(f.html || '').match(/<img/g) || []).length
+      if (paused()) break
+      let liked = false
       if (c.like && !getConfig().dryRun) {
-        try { await onebot.call('like_qzone', { tid: f.key, target_uin: Number(f.uin), abstime: Number(f.time) || 0 }, { timeoutMs: 20000 }) } catch (error) { log.debug('点赞失败：', error.message) }
+        try {
+          await onebot.call('like_qzone', { tid: f.key, target_uin: Number(f.uin), abstime: Number(f.time) || 0 }, writeOptions(20000))
+          liked = true
+        } catch (error) { log.debug('点赞失败：', error.message) }
       }
       const text = await write(`你在刷 QQ 空间，看到${isOwner ? `你的${owner()}` : `好友 ${f.nickname}`}发的说说：「${content.slice(0, 300) || '（只有图片）'}」${images ? `（配了图）` : ''}\n` +
         (existing.length ? `下面已经有这些评论：\n${existing.join('\n')}\n\n` : '') +
         `想评论的话，结合说说内容${existing.length ? '和下面大家在聊的（别重复别人说过的话，可以接大家的梗）' : ''}，用你的口气评一句（像朋友之间随手评论那样）。`)
       if (!text) {
-        if (c.like) record(s, { kind: 'like', who: f.nickname, post: content.slice(0, 30), text: '' }, false)
+        if (liked) record(s, { kind: 'like', who: f.nickname, post: content.slice(0, 30), text: '' }, false)
         continue
       }
-      await sendComment(f.key, text, f.uin)
+      if (!await sendComment(f.key, text, f.uin)) break
       memory?.addEvent?.({ text: `在空间评论了${isOwner ? owner() : f.nickname}的说说「${content.slice(0, 24)}」：${text}`, about: String(f.uin), aboutName: f.nickname, tags: ['空间'] })
       record(s, { kind: 'comment', who: f.nickname, post: content.slice(0, 30), text })
       // 记下来：这条说说她留过言，之后有人回她，再按概率接一句
@@ -174,6 +188,7 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
    * 回不回都只处理一次（人的回复进了 handled），免得同一句话来回问十遍。
    */
   async function watchReplies(s, budget) {
+    if (paused()) return 0
     const c = getConfig().qzoneSocial
     const chance = Number(c.replyChance ?? 0.8)
     let done = 0
@@ -181,14 +196,14 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
     for (const w of (s.watch || []).slice()) {
       if (!w || !w.tid) continue
       if (Date.now() - Number(w.at || 0) > 3 * 86400_000) continue // 三天前的留言不再盯
-      if (done >= budget) { keep.push(w); continue }
+      if (paused() || done >= budget) { keep.push(w); continue }
       let d = null
       try {
         d = await onebot.call('get_qzone_msg_detail', { tid: w.tid, target_uin: Number(w.uin) || undefined, num: 30 }, { timeoutMs: 20000 })
       } catch (error) { keep.push(w); continue }
       let keepGoing = false
       for (const cm of d?.comments || []) {
-        if (done >= budget) { keepGoing = true; break }
+        if (paused() || done >= budget) { keepGoing = true; break }
         const handled = new Set(s.replied[w.tid] || [])
         const t = pendingInThread(cm, self(), handled)
         if (!t.pending.length) continue
@@ -202,7 +217,7 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
         const thread = t.thread.map((x) => `${String(x.uin) === self() ? '你' : x.name}：${String(x.content).slice(0, 150)}`).join('\n')
         const text = await write(`你在 QQ 空间给${w.name || '好友'}的说说留过言，现在这一串下面又有人说话了：\n${thread}\n\n${last.name} 刚刚回了你，用你的口气接着回 TA 一句。`)
         if (!text) continue
-        await sendComment(w.tid, `回复 ${last.name}：${text}`, w.uin)
+        if (!await sendComment(w.tid, `回复 ${last.name}：${text}`, w.uin)) break
         memory?.addEvent?.({ text: `在空间回复了${last.name}：${text}`, about: String(last.uin), aboutName: last.name, tags: ['空间'], importance: 0.3 })
         record(s, { kind: 'reply', who: last.name, post: `给${w.name || '好友'}的留言`, text })
         done++
@@ -218,10 +233,12 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
     const c = cfg.qzoneSocial
     if (busy) return { ok: false, message: '正在逛空间' }
     if (!force && (!cfg.enabled || !c.enabled)) return { ok: false, message: '没打开' }
-    busy = true
+    if (!force && hub.isProactiveQuiet()) return { ok: false, skipped: true, message: '休息中，跳过本轮空间互动' }
     const s = load()
     if (s.day !== dayKey()) Object.assign(s, { day: dayKey(), count: 0 })
     s.lastRun = Date.now()
+    busy = true
+    automatic = !force
     try {
       const left = Math.max(0, c.maxPerDay - s.count)
       if (!left) return { ok: true, message: '今天互动够多了', replies: 0, comments: 0 }
@@ -234,8 +251,10 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
       log.warn('逛空间出错：', error.message)
       return { ok: false, message: error.message }
     } finally {
-      save(s)
-      busy = false
+      try { save(s) } finally {
+        busy = false
+        automatic = false
+      }
     }
   }
 
@@ -243,8 +262,8 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
   async function tick() {
     const cfg = getConfig()
     const c = cfg.qzoneSocial
-    if (!cfg.enabled || !c.enabled) return
-    const h = new Date().getHours()
+    if (!cfg.enabled || !c.enabled || hub.isProactiveQuiet()) return
+    const h = beijing().getUTCHours()
     if (h < cfg.speakUp.awakeFrom || h >= cfg.speakUp.awakeTo) return
     if (Date.now() - load().lastRun < c.intervalMin * 60_000) return
     await run()
