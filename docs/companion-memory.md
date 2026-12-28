@@ -55,9 +55,12 @@ node tests/qq-delivery.mjs
 node tests/wallet.mjs
 python3 -B tests/operations.py
 python3 -B tests/panel-init.py
+python3 -B tests/fresh-install.py
 node benchmark/compare.mjs modules --strict
 node benchmark/holdout.mjs modules --strict
 node --expose-gc benchmark/search-bench.mjs . 3000
 ```
+
+`tests/fresh-install.py` 会在临时目录创建随机测试账号，实际装入五个模块，检查面板登录、今日状态、小家会话、词库和模块热重载。测试不会读取生产的登录文件，也不会打开浏览器。
 
 两组本地检索题固定后，原始实现通过 30/79 和 18/35。首次修改通过 65/79，第二组首次独立运行通过 31/35。针对失败用例改善口语提取和时间处理后，两组回归分别通过 79/79 和 35/35。它们已用于迭代，不能代替独立泛化测试，也不能当作真实 QQ 对话或 AI 回答正确率。详见[基准说明](../benchmark/README.md)。
