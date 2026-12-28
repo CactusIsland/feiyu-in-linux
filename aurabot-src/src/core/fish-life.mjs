@@ -2,10 +2,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { currentMoodValue, moodLabel } from '../features/companion.js'
 const moduleAt = createRequire(import.meta.url)
 const base = process.env.DSH_HOME || '/var/lib/dsh'
 const home = process.env.AURABOT_DATA_DIR || join(base, 'plugins-data/aurabot')
-const load = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return null } }
+const load = (p) => { try { return JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) } catch { return null } }
 const settings = () => load(join(home, 'config.json')) || {}
 const lifeFile = join(home, 'modules-data/life-state/state.json')
 // 与身体模块的钟点输入兼容，跨进程始终传递规范的 HH:mm。
@@ -52,7 +53,8 @@ export function commonMemories() {
   // Reuse the core public allowlist. Nothing from owner/group history is eligible.
   try {
     const cfg = settings()
-    if (cfg.ext?.['memory-share']?.enabled === false || cfg.memory?.enabled === false) return ''
+    if (!cfg.ownerQQ || cfg.safeMode || cfg.modules?.['memory-share']?.enabled === false ||
+        cfg.ext?.['memory-share']?.enabled === false || cfg.memory?.enabled === false) return ''
     const shared = load(join(home,'modules-data/memory-share/share.json'))
     const ids = new Set(shared.ids || [])
     for (const blocked of shared.blockedIds || []) ids.delete(blocked)
@@ -85,12 +87,15 @@ export function currentVoice() {
 }
 export function commonState(at=Date.now()) {
   const body=load(lifeFile)
-  const mood=load(join(home,'mood.json'))
+  const cfg=settings()
   const score=n=> Number.isFinite(n)?Math.round(Math.max(0,Math.min(100,n))):'未知'
-  const asleep=asleepAt(at, body, scheduleText())
+  const asleep=asleepAt(at, body, scheduleText(cfg))
   if (typeof asleep !== 'boolean') return '身体暂未同步，暂停自主活动，不推测状态。'
+  const mood = cfg.mood?.enabled === false || cfg.modules?.mood?.enabled === false ? null
+    : currentMoodValue(load(join(home,'mood.json')), cfg.mood?.halfLifeHours, at)
+  const tone = mood === null ? '' : '，心情 '+score(mood)+'（'+moodLabel(mood)+'）'
   return '同一份身体状态（北京时间 '+local(at).slice(11)+'）  '+(asleep?'睡着':'醒着')+
-    '，作息安排 '+dayPlan(at,asleep).label+'，精力 '+score(body.energy)+'，饥饿 '+score(body.hunger)+'，心情 '+score(mood?.value)+
+    '，作息安排 '+dayPlan(at,asleep).label+'，精力 '+score(body.energy)+'，饥饿 '+score(body.hunger)+tone+
     '。这些数值只影响语气，没被问到就不主动报数。'
 }
 export function qqPersona(raw) {

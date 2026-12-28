@@ -36,7 +36,10 @@ function setup({time=at('11:00'), state={}, settings={}, auto={}, dishes={}, pan
   const api = (dir,opts)=>({
     core:{dayPlan,http:{query:()=>({}),body:async r=>r.payload}},dataDir:()=>dir,settings:()=>opts,config:()=>({ownerQQ:'1'}),use:k=>modules[k],
     on:noop,rule:noop,context:noop,later:noop,every:(_,cb,name)=>timers[name]=cb,
-    defineTool:o=>o,tool:o=>tools[o.name]=o.execute,command:o=>cmds[o.name]=o.run,route:(path,cb)=>routes[dir+path]=cb,
+    defineTool:o=>o,tool:builder=>{
+      const result=typeof builder==='function'?builder({chat:owner,level:'full',sessionId:'fixture'}):builder
+      for(const tool of [].concat(result||[]))tools[tool.name]=tool.execute
+    },command:o=>cmds[o.name]=o.run,route:(path,cb)=>routes[dir+path]=cb,
     log:{info:noop,warn:s=>{throw new Error(s)}},
   })
   const lifePlugin = runInNewContext(lifeJS,env())

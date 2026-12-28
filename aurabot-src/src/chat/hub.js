@@ -1978,7 +1978,8 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     st.proactive = !!opts.proactive
     startTyping(key, chat)
     const allSenders = [senderId, ...(opts.extraSenders || [])].filter(Boolean)
-    const speakerRole = allSenders.length > 0 && allSenders.every((id) => isOwner(id, getConfig())) ? 'owner' : 'guest'
+    const cfg = getConfig()
+    const speakerRole = allSenders.length > 0 && allSenders.every((id) => isOwner(cfg, id)) ? 'owner' : 'guest'
     const speakerChat = chat.kind === 'private' ? 'private' : 'group'
     const message = { id: randomUUID(), role: 'user', content: admitted, source: { kind: SOURCE_KIND, speaker: { role: speakerRole, chat: speakerChat } } }
     // 正在跑的这一轮：steer = 下一步就看到这句（DSH 界面插话走的也是它）；空闲时照旧 followup 开新一轮

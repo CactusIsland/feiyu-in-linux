@@ -4,7 +4,7 @@ import {summarize} from '../../tools/check-life.mjs'
 
 const state={
   ok:true,onebot:{state:'connected',login:{uin:'demo-bot'}},
-  config:{enabled:true,dryRun:false,botQQ:'demo-bot',ownerQQ:'demo-owner'},
+ config:{enabled:true,dryRun:false,botQQ:'demo-bot',ownerQQ:'demo-owner',model:{provider:'offline',model:'one'}},
   purpose:{quietStart:'23:30',quietEnd:'09:00',sleeping:true,status:{lastText:'private message',nextFireAt:Date.parse('2026-12-28T09:15:00+08:00')}},
   sessions:{'private:demo-owner':{title:'private title'}},
   modules:[{id:'one',enabled:true,running:'user'},{id:'two',enabled:false}]
@@ -31,6 +31,8 @@ test('在睡眠窗口仍允许主动发送、账号不符或房间显示不同�
    x=>{x.life.asleep=false},
    x=>{x.state.purpose.sleeping=false},
    x=>{x.state.onebot.login.uin='demo-owner'},
+  x=>{x.state.config.chatModels={privateDefault:{provider:'offline',model:'two'}}},
+  x=>{x.state.config.chatModels={groups:{demo:{provider:'offline',model:'one',reasoningEffort:'high'}}}},
    x=>{x.state.modules[0].running=null},
    x=>{x.state.purpose.status.nextFireAt=now+3600_000},
    x=>{x.health.alerts[0].level='error'},

@@ -1,4 +1,4 @@
-import { dayPlan } from './core/fish-life.mjs'
+import { dayPlan, quietNow } from './core/fish-life.mjs'
 // Aurabot · 宿主半边（DSH 插件入口）
 //
 // 让 DSH 里的 AI 以独立 QQ 号「大肥鱼」住在 QQ 里：
@@ -263,7 +263,8 @@ export function apply(ctx) {
     hooks: {
       asleep: (now) => {
         const life = use('life-state')
-        return life?.isAsleep?.(now) ?? life?.state?.()?.asleep ?? false
+        // During hot reload the live body may be between instances. Use the same snapshot as the town.
+        return life?.isAsleep?.(now) ?? life?.state?.()?.asleep ?? quietNow(now)
       },
       message: (msg) => mods.claim('message', msg),
       reply: (text, info) => mods.filter('reply', text, info),

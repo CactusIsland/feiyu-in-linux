@@ -50,6 +50,14 @@ export function decayed(value, at, halfLifeHours, now = Date.now(), base = 60) {
   return base + (value - base) * Math.pow(0.5, h / halfLifeHours)
 }
 
+/** QQ、小家和独立小镇在同一时刻读取同一数值。首次启动沿用心情模块的初始值。 */
+export function currentMoodValue(snapshot, halfLifeHours = 3, now = Date.now()) {
+  if (!Number.isFinite(snapshot?.value)) return 65
+  const at = Number.isFinite(snapshot.at) ? snapshot.at : now
+  const hours = Number(halfLifeHours)
+  return Math.round(decayed(snapshot.value, at, Number.isFinite(hours) && hours > 0 ? hours : 3, now))
+}
+
 /** 解析模型判心情的结果：{delta, reason, confidence}；解析不了返回 null。 */
 export function parseMoodJudge(out) {
   const m = String(out || '').match(/\{[\s\S]*\}/)
@@ -68,10 +76,7 @@ export function createMood({ getConfig, dsh }) {
   const file = () => dataDir('mood.json')
   const load = () => readJson(file(), () => ({ value: 65, at: Date.now(), reason: '', history: [] }))
   const save = (s) => writeJson(file(), s)
-  const current = () => {
-    const s = load()
-    return Math.round(decayed(s.value, s.at, getConfig().mood.halfLifeHours))
-  }
+  const current = () => currentMoodValue(load(), getConfig().mood.halfLifeHours)
   /** 推一下心情（d 可正可负），记下原因和来源会话。 */
   function nudge(d, reason, chatId = '') {
     if (!getConfig().mood.enabled || !d) return
@@ -128,17 +133,14 @@ export function createMood({ getConfig, dsh }) {
       }
     },
     /** 给每一轮的上下文：心情明显偏离平常时，告诉她现在的状态和该怎么说话。 */
-    contextLine(chat) {
+    contextLine() {
       if (!getConfig().mood.enabled) return ''
-      const s = load()
       const v = current()
       const label = moodLabel(v)
       const style = MOOD_STYLE[label]
       if (!style) return ''
-      const fromGroupInOwnerPrivate = chat?.kind === 'private' && String(s.chatId || '').startsWith('group:')
-      if (fromGroupInOwnerPrivate && v >= 45) return ''
-      const reason = fromGroupInOwnerPrivate ? '' : s.reason
-      return `（你现在${label}${reason ? '，因为' + reason : ''}。这会自然地影响你说话：${style}。不用说出来自己心情如何。）`
+      // 原因可能包含昵称和聊天原句，只保留在本地心情记录里。
+      return `（你现在${label}。这会自然地影响你说话：${style}。不用说出来自己心情如何。）`
     },
   }
 }

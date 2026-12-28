@@ -321,19 +321,25 @@ export default {
     }
 
     /* ---------------- 上下文 ---------------- */
-    function contextLine(chat) {
+    let active = true
+    api.onDispose?.(() => { active = false })
+    function ownerPrivate(chat) {
+      const owner = String(api.config().ownerQQ || '')
+      return active && !!owner && chat?.kind === 'private' &&
+        String(chat.userId) === owner && chat.chatId === 'private:' + owner
+    }
+    // 仅供主人私聊和已通过鉴权的面板预览。
+    function contextLine() {
       if (!api.settings().contextRoom) return ''
-      const kind = chat && chat.kind
-      if (kind === 'system' || kind === 'group') return ''
       // 仅当房间页正开着、或最近 15 分钟内有主人/AI 主动房间互动时才注入，避免后台自动做饭状态绑架正常聊天
-      const manualEvs = recentEvents(2, 15 * 60_000, true).filter((e) => e.src !== 'body')
-      if (!isOpen() && !manualEvs.length) return ''
+      const manualEvs = recentEvents(EV_MAX, 15 * 60_000, true).filter((e) => e.src === 'owner' || e.src === 'ai').slice(-2)
+      if (!liveOpen() && !manualEvs.length) return ''
       const bits = ['（小家状态：你现在' + sceneLine() + '，' + openLine() + '。']
       if (manualEvs.length) bits.push('刚才 ' + manualEvs.map((e) => hhmm(e.at) + ' ' + e.text).join('；') + '。')
       bits.push('对方没问小家就别主动提，需要互动再调 room_act / room_info。）')
       return bits.join('')
     }
-    api.context(({ chat } = {}) => contextLine(chat))
+    api.context(({ chat } = {}) => ownerPrivate(chat) ? contextLine() : '')
 
     /* ---------------- 鉴权（复用 panel 的 dsh_panel cookie） ---------------- */
     const ROOM_DSH_HOME = process.env.DSH_HOME || '/var/lib/dsh'
@@ -461,11 +467,19 @@ export default {
       return { ok: true }
     })
 
+    function currentMood() {
+      const live = api.use('mood')?.state?.()?.value
+      if (Number.isFinite(live)) return live
+      // 内置模块重载的短暂空档只取数值，使用同一衰减规则。
+      try {
+        const snapshot = readJson(join(process.env.AURABOT_DATA_DIR || P, 'mood.json'), null)
+        return api.lib('features/companion.js').currentMoodValue(snapshot, api.config().mood?.halfLifeHours)
+      } catch { return 60 }
+    }
     api.route('/state', async (req, res) => {
       if (!isAllowed(req)) return denyApi(res)
       const life = api.use('life-state')
       const st = (life && life.state && life.state()) || {}
-      const mood = api.use('mood')?.state?.() || readJson(P + '/mood.json', {})
       let lastImg = ''
       try {
         const files = readdirSync(P + '/imagegen').filter((f) => /\.(png|jpe?g|webp)$/i.test(f))
@@ -479,7 +493,7 @@ export default {
       const lastDiary = (diary.history || [])[(diary.history || []).length - 1] || {}
       return {
         ok: true, now: Date.now(),
-        mood: Number(mood.value) || 0, moodReason: mood.reason || '',
+        mood: currentMood(), moodReason: '',
         energy: Math.round(Number(st.energy) || 0),
         hunger: Math.round(Number(st.hunger) || 0),
         asleep: Boolean(st.asleep),
@@ -516,10 +530,24 @@ export default {
       try { b = await api.core.http.body(req) } catch {}
       return { ok: true, message: feedRice('owner', b.what || b.food), action: lastAct }
     })
-    api.route('/ctx', async (req, res) => { if (!isAllowed(req)) return denyApi(res); return { ok: true, ctx: contextLine({ kind: 'private' }) } })
+    api.route('/ctx', async (req, res) => { if (!isAllowed(req)) return denyApi(res); return { ok: true, ctx: contextLine() } })
 
     /* ---------------- 工具 ---------------- */
-    api.tool(api.defineTool({
+    function ownerTool(def) {
+      const builder = ({ chat, level }) => {
+        if (level === 'chat' || !ownerPrivate(chat)) return []
+        return api.defineTool({
+          ...def,
+          // 生成期间可能切换主人或重载模块，执行前再检查一次。
+          execute: (args, exec) => ownerPrivate(chat)
+            ? def.execute(args, exec)
+            : { ok: false, message: '请在当前主人私聊里操作小家。' },
+        })
+      }
+      builder.declaredToolName = def.name
+      api.tool(builder)
+    }
+    ownerTool({
       name: 'room_info',
       description: '查看 100㎡ 七间房小家的信息。kind 可选：state(她现在在哪/状态/最近几件事，默认) / house(户型与7间房介绍) / log(近期家里事件日志)。',
       properties: {
@@ -545,9 +573,9 @@ export default {
         }
         return { ok: true, message: stateText() }
       },
-    }))
+    })
 
-    api.tool(api.defineTool({
+    ownerTool({
       name: 'room_act',
       description: '控制小家里的那个她做动作或喂饭：睡/工作/吃饭/沙发/泡澡/阳台/站起/去某间房/摸头/溜达/跳/说一句话/喂饭（会真降饥饿回精力）。',
       properties: {
@@ -564,36 +592,35 @@ export default {
         const a = String(action || '').trim().toLowerCase()
         return { ok: true, message: (a === 'feed' || a === '喂' || a === '喂饭') ? msg + '（她已去厨房餐桌边）' : msg }
       },
-    }))
+    })
 
     /* ---------------- 命令 ---------------- */
-    // 核心只把主人命令转发到这里。三餐和口味仅在主人私聊中展示及修改。
-    function kitchenCommand(name, desc, run) {
+    // 宿主也会转发主人在群内的命令，小家信息和操作只在主人私聊开放。
+    function ownerCommand({ name, desc, run }) {
       api.command({
         name,
         desc: '主人私聊 · ' + desc,
         run: async (arg, msg) => {
-          const owner = String(api.config().ownerQQ || '')
-          if (!owner || msg?.kind !== 'private' || String(msg.userId) !== owner) return '厨房和三餐请在主人私聊里查看。'
+          if (!ownerPrivate(msg)) return '请在主人私聊里查看或操作小家。'
           return run(String(arg || '').trim())
         },
       })
     }
-    kitchenCommand('三餐', '/三餐 只看今天，可加“昨天”或“近七天”', homeLife.mealReport)
-    kitchenCommand('厨房', '/厨房，查看餐柜、食材及下一餐建议', homeLife.kitchenReport)
-    kitchenCommand('口味', '/口味 常吃、少做或随意，后接菜名', homeLife.tasteCommand)
+    ownerCommand({ name: '三餐', desc: '/三餐 只看今天，可加“昨天”或“近七天”', run: homeLife.mealReport })
+    ownerCommand({ name: '厨房', desc: '/厨房，查看餐柜、食材及下一餐建议', run: homeLife.kitchenReport })
+    ownerCommand({ name: '口味', desc: '/口味 常吃、少做或随意，后接菜名', run: homeLife.tasteCommand })
 
-    api.command({
+    ownerCommand({
       name: '房间',
       desc: '/房间 —— 看她在家里的哪儿、在干什么、最近发生了什么',
       run: async () => stateText(),
     })
-    api.command({
+    ownerCommand({
       name: '家',
       desc: '/家 —— 看她家多大、有几间房',
       run: async () => houseText(),
     })
-    api.command({
+    ownerCommand({
       name: '房间日志',
       desc: '/房间日志 [条数] —— 家里最近发生的事',
       run: async (arg) => {
@@ -602,7 +629,7 @@ export default {
         return evs.length ? evs.map((e) => hhmm(e.at) + ' ' + e.text).join('\n') : '家里还没记下什么事。'
       },
     })
-    api.command({
+    ownerCommand({
       name: '桌宠',
       desc: '/桌宠 睡|坐|吃|沙发|泡澡|阳台|醒|喂|摸|去客厅|说xxxx —— 操控家里的她',
       run: async (arg) => {
@@ -616,8 +643,8 @@ export default {
     })
 
     /* ---------------- 规则 ---------------- */
-    api.rule(() => (api.settings().contextRoom
-      ? '你有100㎡七间房小家(/room/)。每轮前缀「家：…」就是当前实况，别照念。查细况/户型/日志用 room_info，控制动作或喂饭用 room_act。'
+    api.rule((kind) => kind !== 'private' ? '' : (api.settings().contextRoom
+      ? '你有100㎡七间房小家(/room/)。如果有「小家状态」提示，那是当前实况，别照念。查细况/户型/日志用 room_info，控制动作或喂饭用 room_act。'
       : '你有100㎡七间房小家(/room/)。查状况/户型/日志用 room_info，控制动作或喂饭用 room_act。'))
 
     /* ---------------- 跟身体联动 ---------------- */

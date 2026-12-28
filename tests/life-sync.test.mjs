@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { runInNewContext } from 'node:vm'
+import { currentMoodValue, moodLabel } from '../aurabot-src/src/features/companion.js'
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '').replace(/^export default /gm, 'const plugin = ').replace(/^export /gm, '')
@@ -40,14 +41,15 @@ function setup(clock, { settings = {}, auto = {}, existing, day, followBody = tr
       renameSync: (a, b) => { t.files.set(b, t.files.get(a)); t.files.delete(a) },
     }, { timeout: 2000 })
   }
-  t.shared = vm(code.shared + '\n;({dayPlan,quietNow,scheduleText,commonState})')
+  t.shared = vm(code.shared + '\n;({dayPlan,quietNow,scheduleText,commonState})', { currentMoodValue, moodLabel })
   const modules = {
     pet: { dispatch: async a => t.actions.push(a) }, 'pet-shot': { sendGif: async a => t.gifs.push(a) },
   }
   const api = (id, opts) => ({
     core: { dayPlan: t.shared.dayPlan, http: { query: () => ({}), body: async req => req.payload } },
     config: () => config, use: key => modules[key], dataDir: () => root + '/modules-data/' + id, settings: () => opts,
-    context: fn => { t.contexts[id] = fn }, command: cmd => { t.commands[cmd.name] = cmd.run },
+    context: fn => { t.contexts[id] = fn },
+    command: cmd => { t.commands[cmd.name] = (arg, msg = { kind: 'private', userId: '1', chatId: 'private:1' }) => cmd.run(arg, msg) },
     route: (path, fn) => { t.routes[id + path] = fn }, every: (_, fn, label) => { t.timers[label] = fn },
     on: noop, later: noop, tool: noop, defineTool: tool => tool, rule: noop, log: { info: noop, warn: text => assert.fail(text) },
   })

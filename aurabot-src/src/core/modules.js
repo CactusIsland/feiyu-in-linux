@@ -624,6 +624,11 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
     const names = []
     for (const b of rec.tools) {
       try {
+        // A context-specific builder can advertise its name without a synthetic owner conversation.
+        if (typeof b === 'function' && typeof b.declaredToolName === 'string' && b.declaredToolName) {
+          names.push(b.declaredToolName)
+          continue
+        }
         const r = typeof b === 'function' ? b({ chat: { chatId: 'private:0', kind: 'private', userId: '0' }, level: 'full', sessionId: '' }) : b
         for (const t of [].concat(r || [])) if (t?.name) names.push(t.name)
       } catch (error) {}

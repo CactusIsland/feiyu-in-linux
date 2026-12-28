@@ -13,6 +13,14 @@ function inWindow(ms,from,to){
  if(from==null||to==null)return null
  return from>to ? minute(ms)>=from || minute(ms)<to : minute(ms)>=from&&minute(ms)<to
 }
+function sameModel(cfg){
+ const active=cfg?.model
+ if (!active?.provider || !active?.model) return false
+ const c=cfg.chatModels || {}
+ return [c.privateDefault,c.groupDefault,...Object.values(c.privates||{}),...Object.values(c.groups||{})].every(m=>
+  !m?.model || !m.provider || (m.model===active.model && m.provider===active.provider &&
+    (!m.reasoningEffort || m.reasoningEffort===active.reasoningEffort)))
+}
 export function summarize({state,room,life,health,town},now=Date.now()){
  const onebot=state?.onebot,cfg=state?.config,purpose=state?.purpose
  const start=slot(purpose?.quietStart),end=slot(purpose?.quietEnd)
@@ -34,6 +42,7 @@ export function summarize({state,room,life,health,town},now=Date.now()){
   status:state?.ok===true,
   receiving:cfg?.enabled===true && cfg?.dryRun===false,
   connected:onebot?.state==='connected',
+  sharedModel:sameModel(cfg),
   account:!!(cfg?.ownerQQ&&cfg?.botQQ&&String(cfg.ownerQQ)!==String(cfg.botQQ)&&String(onebot?.login?.uin)===String(cfg.botQQ)),
   modules:modules.some(m=>m?.enabled && m.running)&&modules.every(m=>!!m&&(!m.enabled||(m.running&&!m.error))),
   sameState:room?.ok===true && life?.ok===true && typeof life.asleep==='boolean' && room.asleep===life.asleep,
