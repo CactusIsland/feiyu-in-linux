@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { dataDir, readJson, writeJson } from '../core/store.js'
 import { askModel } from '../core/llm.js'
 import { collectDays } from './memory-journal.js'
+import { ProfileRetry, pendingProfiles, profileInput, profileText, refreshProfiles, unchangedProfile } from './memory-profiles.js'
 import { existsSync, mkdirSync, appendFileSync } from 'node:fs'
 import { ownerView, visibility, visibleInChat, stableMemory, canRevise, qualifiers, pinnedIds } from './memory-policy.js'
 export { ownerView, visibility, visibleInChat, stableMemory }
@@ -108,17 +109,18 @@ export function agoText(at, now = Date.now()) {
 /** 一条记忆是什么时候的：今天 / 昨天 / 3 天前 / 09-17 / 去年 03-02 / 2024-05-01。 */
 export function whenText(at, now = Date.now()) {
   if (!at) return ''
-  const d = new Date(at)
-  const n = new Date(now)
-  const day0 = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
-  const days = Math.round((day0(n) - day0(d)) / 86400_000)
-  const md = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const local = value => new Date(new Date(value).getTime() + 8 * 3600_000)
+  const d = local(at)
+  const n = local(now)
+  if (!Number.isFinite(d.getTime()) || !Number.isFinite(n.getTime())) return ''
+  const days = Math.floor(n.getTime() / 86400_000) - Math.floor(d.getTime() / 86400_000)
+  const md = `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
   if (days <= 0) return '今天'
   if (days === 1) return '昨天'
   if (days < 7) return `${days} 天前`
-  if (d.getFullYear() === n.getFullYear()) return md
-  if (d.getFullYear() === n.getFullYear() - 1) return '去年 ' + md
-  return `${d.getFullYear()}-${md}`
+  if (d.getUTCFullYear() === n.getUTCFullYear()) return md
+  if (d.getUTCFullYear() === n.getUTCFullYear() - 1) return '去年 ' + md
+  return `${d.getUTCFullYear()}-${md}`
 }
 
 /** 想起来的一条记忆怎么写给她：[什么时候] [关于谁] 内容。 */
@@ -204,6 +206,7 @@ export function parseReflection(out) {
 }
 
 export function createMemoryStore({ dsh, getConfig, hub, log }) {
+  const enabled = () => getConfig().memory?.enabled !== false
   const file = () => dataDir('memories.json')
   const load = () => {
     const path = file()
@@ -494,28 +497,35 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     const t = String(text || '').trim().slice(0, 200)
     if (t) s.profiles[String(qq)] = { text: t, name: name || s.profiles[String(qq)]?.name || '', at: Date.now() }
     else delete s.profiles[String(qq)]
+    if (Array.isArray(s.pendingProfiles)) {
+      s.pendingProfiles = pendingProfiles(s).filter(id => id !== String(qq))
+    }
     s.rev = (s.rev || 0) + 1
     save(s)
   }
 
   /** 按这个人的记忆重写小档案（记忆少于 3 条的不写）。 */
   async function buildProfile(qq) {
+    if (!enabled()) throw new ProfileRetry('paused')
+    qq = String(qq || '').trim()
+    if (!qq) return false
     const cfg = getConfig()
-    const mine = load().items.filter((m) => !m.invalidAt && String(m.about) === String(qq)).sort((a, b) => a.at - b.at)
-    if (mine.length < 3) return false
-    const name = mine.filter((m) => m.aboutName).at(-1)?.aboutName || ''
-    const old = profileOf(qq)?.text || ''
+    const before = load()
+    const source = profileInput(before, qq)
+    if (source.facts.length < 3) return false
+    const old = before.profiles?.[qq]?.text || ''
     const out = await askModel(dsh, {
-      cfg,
+      cfg, rejectPartial: true,
       system: '你是「大肥鱼」。根据你记得的关于一个人的事，写一张给自己看的人物小档案：TA 是谁、怎么称呼、和你什么关系、性格和喜好、最近在忙什么。只写记忆里明确有的，不要推测性格、不要编，也不要写「应该」「可能」这种猜的话；旧档案和新记忆矛盾时以新记忆为准。用第三人称，一段话，100 字以内，不要标题和列表。',
-      text: `${String(qq) === String(cfg.ownerQQ) ? `这是你的${cfg.ownerName || '主人'}。\n` : ''}旧档案：${old || '（还没有）'}\n\n记得的事（越往下越新）：\n${mine.slice(-40).map((m) => `- [${whenText(m.at)}] ${m.text}`).join('\n')}`,
+      text: `${String(qq) === String(cfg.ownerQQ) ? `这是你的${cfg.ownerName || '主人'}。\n` : ''}旧档案：${old || '（还没有）'}\n\n记得的事（越往下越新）：\n${source.facts.map((m) => `- [${whenText(m.time)}] ${m.text}`).join('\n')}`,
       maxTokens: 1500,
       temperature: 0.3,
     })
-    const text = String(out || '').trim().replace(/^[「"]|[」"]$/g, '')
-    if (!text || /^(?:\[\]|\{\}|null|无|无法判断)$/.test(text)) throw new Error('模型没写出东西，等会儿再试')
-    if ((profileOf(qq)?.text || '') !== old) return false
-    setProfile(qq, text, name)
+    if (!enabled()) throw new ProfileRetry('paused')
+    const live = load()
+    if (!unchangedProfile(before, live, qq)) return false
+    if (JSON.stringify(profileInput(live, qq)) !== JSON.stringify(source)) throw new ProfileRetry('changed')
+    setProfile(qq, profileText(out), source.name)
     return true
   }
 
@@ -646,6 +656,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
 
   /** 回顾：结合最近聊天和已有经验，更新这个人的相处经验（合并、提炼、最多 8 条，概括不琐碎）。 */
   async function reflect(chat, transcript) {
+    if (!enabled()) return 0
     const key = personKey(chat)
     if (!key) return 0
     const memCfg = getConfig().memory || {}
@@ -666,10 +677,12 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     const out = await askModel(dsh, {
       cfg: getConfig(),
       system: sysPrompt,
+      rejectPartial: true,
       text: userText,
       maxTokens: 1500,
       temperature: 0.3,
     })
+    if (!enabled()) return 0
     const { insights: rawIns, style: rawStyle } = parseReflection(out)
     if (wantStyle && rawStyle.length) setStyle(key, rawStyle)
     const arr = rawIns.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 8)
@@ -685,6 +698,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
 
   /** 从一段聊天里提炼长期记忆，并回顾相处经验。lines：[{who, text}] */
   async function extractLines(chatId, lines, { minimum, reflectOnSuccess = true, eventAt = 0 } = {}) {
+    if (!enabled()) return { ok: false, message: '记忆已暂停', added: 0, insights: 0 }
     const talk = lines.filter((l) => l.text && !String(l.text).startsWith('【系统'))
     const isQzone = chatId === 'qzone'
     // 空间动态一条就可能有料；聊天至少要几句
@@ -729,19 +743,21 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
   }
 
   async function extractFacts(chatId, transcript, eventAt = 0) {
+    if (!enabled()) throw new Error('记忆已暂停')
     const cfg = getConfig()
     const source = chatId === 'qzone' ? '下面是 QQ 空间里的动态（好友发的说说、别人给你的评论、你的回复）' : '下面是一段聊天'
     const related = relatedTo(chatId, transcript)
     const known = new Map(related.map((m) => [m.id, m]))
     const out = await askModel(dsh, {
-      cfg,
+      cfg, rejectPartial: true,
       system: `你帮一个叫「大肥鱼」的聊天角色整理长期记忆。${source}，说话人后面括号里是 QQ 号。挑出以后值得记住的事实：别人的名字/称呼、喜好、讨厌的东西、身份、近况和重要经历、约定、你们之间的关系变化。不要记寒暄、日常琐事、一次性的问答；不要记大肥鱼自己的人设和喜好（她本来就知道），只记关于别人、以及你们之间的事。每条一句话，主语写清楚是谁。QQ 号是 ${cfg.ownerQQ} 的人是她的${cfg.ownerName || '主人'}。` +
         (related.length ? '\n每条新事实先和「已经记得的事」比一比：全新的写 "op":"add"；是对某条旧记忆的补充或更准确的说法，写 "op":"update"、"id" 填那条的编号、"text" 写合并后的完整说法；和某条旧记忆矛盾、说明那条已经过时（比如以前喜欢现在不喜欢了、换了工作、搬家了、分手了），写 "op":"outdated"、"id" 填旧的编号、"text" 写现在的新事实。拿不准是不是矛盾就当 add；已经记得、没有新信息的不要输出。' : '') +
         `只输出 JSON 数组，例如 [{"op":"add","text":"小明喜欢吃辣","about":"小明","about_qq":"12345","importance":0.6}]（about_qq 写这件事是关于谁的 QQ 号，不知道就不写），没有值得记的就输出 []。`,
-      text: (related.length ? `已经记得的事：\n${related.map((m) => `#${m.id} [${whenText(m.at)}] ${m.aboutName ? '[' + m.aboutName + '] ' : ''}${m.text}`).join('\n')}\n\n` : '') + transcript,
+      text: (related.length ? `已经记得的事：\n${related.map((m) => `#${m.id} [${whenText(m.eventAt || m.at)}] ${m.aboutName ? '[' + m.aboutName + '] ' : ''}${m.text}`).join('\n')}\n\n` : '') + transcript,
       maxTokens: 1500,
       temperature: 0.2,
     })
+    if (!enabled()) throw new Error('记忆已暂停')
     const m = out.match(/\[[\s\S]*\]/)
     if (!m) throw new Error('记忆提炼没有给出有效列表，保留流水')
     const arr = JSON.parse(m[0])
@@ -795,42 +811,29 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
    * @param {{includeToday?:boolean}} o includeToday：连今天的也提炼（手动整理时），但今天的流水不删（写日记还要用）
    */
   async function consolidate(o = {}) {
+    if (!enabled()) return { ok: false, message: '记忆已暂停' }
     if (busy) return { ok: false, message: '正在整理中' }
     busy = true
     const today = dayKey()
     const startedAt = Date.now()
-    let profiles = 0
     try {
       const progressPath=dataDir('modules-data','memory-health','journal-progress.json')
       const progress = await collectDays({hub,load,save,today,includeToday:o.includeToday,extract:extractLines,log,
         progress:()=>existsSync(progressPath)?readJson(progressPath,null):{},storeProgress:state=>writeJson(progressPath,state)})
       const {added,insights,days,pendingChats,pendingDays,unreadable} = progress
       if (days) await learnSelfStyle()
-      // 这次记忆有变化的人，重写人物小档案（每次最多 8 个人）
-      const live = load()
-      const touched = [...new Set(live.items.filter((m) => m.about && (m.at >= startedAt || (m.invalidAt || 0) >= startedAt)).map((m) => String(m.about)))]
-      // 还没有小档案、但已经记了不少事的人也补上（刚升级时一次补几个，按记得的多少排）
-      const count = new Map()
-      for (const m of live.items) if (m.about && !m.invalidAt) count.set(String(m.about), (count.get(String(m.about)) || 0) + 1)
-      const missing = [...count].filter(([qq,n])=>n>=3 && !live.profiles?.[qq]).sort((a,b)=>b[1]-a[1]).map(([qq])=>qq)
-      const stale = live.items.filter(m=>!m.invalidAt && m.source==='auto' && m.about && live.profiles?.[m.about] &&
-        m.at>live.profiles[m.about].at).map(m=>String(m.about))
-      const queue = [...new Set([...(live.pendingProfiles||[]), ...touched, ...missing, ...stale])]
-        .filter(qq=>count.get(qq)>=3)
-      const retry = queue.slice(8)
-      for (const qq of queue.slice(0,8)) {
-        try { if (await buildProfile(qq)) profiles++ }
-        catch { retry.push(qq); log.warn('人物小档案未更新，保留原版并排入下轮整理') }
-      }
+      const { profiles, retry, reasons } = await refreshProfiles({ load, startedAt, enabled, build: buildProfile, log })
       const s = load()
-      s.pendingProfiles=retry
-      progress.pendingProfiles=retry.length
+      s.pendingProfiles = retry
+      progress.pendingProfiles = retry.length
+      progress.profileReasons = reasons
       // 遗忘：不重要、很久没被想起的自动记忆清掉，记忆库不会越堆越乱
       const before = s.items.length
       const pinned=pinnedIds(getConfig())
+      const canForget=enabled()
       const retired=new Set(s.retiredIds||[])
       s.items = s.items.filter(m=>{
-        if (pinned.has(m.id) || !shouldForget(m)) return true
+        if (!canForget || pinned.has(m.id) || !shouldForget(m)) return true
         try {
           mkdirSync(dataDir('modules-data','memory-compact'),{recursive:true})
           appendFileSync(dataDir('modules-data','memory-compact','removed.jsonl'),
@@ -844,7 +847,12 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       s.lastConsolidate = { day: today, at: Date.now(), ...progress, forgot, profiles }
       save(s)
       log.info(`整理临时记忆：处理了 ${days} 天，新增或更新 ${added} 条长期记忆，更新了 ${insights} 份相处经验、${profiles} 份人物小档案${forgot ? `，忘掉 ${forgot} 条不重要的旧记忆` : ''}`)
-      return { ok: true, ...progress, partial:pendingDays>0, forgot, profiles, message: (pendingDays ? '部分待重试（'+pendingDays+' 天）。' : '') + `整理好了：新增或更新 ${added} 条记忆，更新 ${insights} 份相处经验、${profiles} 份人物小档案${forgot ? `，忘掉 ${forgot} 条旧的` : ''}` }
+      const waiting = []
+      if (pendingDays) waiting.push(pendingDays + ' 天聊天')
+      if (retry.length) waiting.push(retry.length + ' 份档案')
+      const partial = waiting.length > 0
+      const prefix = partial ? '本轮部分完成，还有 ' + waiting.join('、') + ' 待处理。' : '整理好了。'
+      return { ok: true, ...progress, partial, forgot, profiles, message: prefix + `新增或更新 ${added} 条记忆，更新 ${insights} 份相处经验、${profiles} 份人物小档案${forgot ? `，忘掉 ${forgot} 条旧的` : ''}` }
     } catch (error) {
       log.warn('整理临时记忆失败：', error.message)
       return { ok: false, message: error.message }
@@ -855,7 +863,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
 
   /** 从各人的说话方式里，沉淀出几条她自己不知不觉学会的说法（很少、很淡）。 */
   async function learnSelfStyle() {
-    if (getConfig().memory?.learnSelfStyle !== true) return
+    if (!enabled() || getConfig().memory?.learnSelfStyle !== true) return
     const s = load()
     const pool = Object.entries(s.styles || {}).filter(([k]) => k !== 'self').flatMap(([, v]) => v)
     if (pool.length < 3) return
@@ -869,7 +877,7 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
       })
       const m = out.match(/\[[\s\S]*\]/)
       const arr = m ? JSON.parse(m[0]).map((t) => String(typeof t === 'string' ? t : t?.text || '')) : []
-      if (arr.length) setStyle('self', arr)
+      if (enabled() && getConfig().memory?.learnSelfStyle === true && arr.length) setStyle('self', arr)
     } catch (error) {
       log.warn('沉淀说话方式失败：', error.message)
     }
@@ -925,7 +933,12 @@ export function createMemoryStore({ dsh, getConfig, hub, log }) {
     recalls: () => recallLog.slice(),
     styles: () => load().styles || {},
     setStyle: (key, list) => setStyle(key, (list || []).map(String)),
-    lastConsolidate: () => load().lastConsolidate || null,
+    lastConsolidate: () => {
+      const s = load(), last = s.lastConsolidate
+      if (!last || !Array.isArray(s.pendingProfiles) || last.pendingProfiles === s.pendingProfiles.length) return last || null
+      // A manual edit or panel rebuild can clear a retry between scheduled runs.
+      return { ...last, pendingProfiles: s.pendingProfiles.length, profileReasons: {} }
+    },
     insights: () => {
       const s = load()
       return Object.entries(s.insights || {}).map(([key, list]) => ({ key, name: (s.insightNames || {})[key] || '', list }))

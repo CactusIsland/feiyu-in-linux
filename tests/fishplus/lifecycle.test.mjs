@@ -95,10 +95,26 @@ test('非主人聊天既不混入其他群文字，也不会得到受保护的�
   assert.equal(vis(make('private',{source:'event',chatId:''}),group,'owner'),false)
 })
 test('健康报告显示未完成的流水与人物档案，只提供计数',()=>{
-  writeFileSync(join(a,'memories.json'),JSON.stringify({items:[],pendingProfiles:['nameX'],lastConsolidate:{pendingChats:2,pendingDays:1,unreadable:1}}))
+ writeFileSync(join(a,'memories.json'),JSON.stringify({items:[],pendingProfiles:['nameX'],lastConsolidate:{
+  pendingChats:2,pendingDays:1,unreadable:1,pendingProfiles:1,profileReasons:{empty:1,nameX:1,changed:'nameX',model:-1}
+ }}))
   const r=setup('memory-health').checkHealth()
   assert.equal(r.metrics.consolidation.pendingChats,2)
   assert.equal(r.metrics.consolidation.pendingProfiles,1)
+ assert.deepEqual({...r.metrics.consolidation.profileReasons},{empty:1})
+ assert.match(r.alerts.find(a=>a.key==='consolidation').msg,/回复无效 1/)
   assert.ok(r.alerts.some(x=>x.key==='consolidation'))
   assert.ok(!JSON.stringify(r).includes('nameX'))
+})
+test('记忆体检只在绑定的私人对话里展示，模型错误原文不会转发',async()=>{
+ let check
+ services['memory-hybrid']={state:()=>({lastError:'合成的模型报文',lastSyncAt:Date.now(),total:10,withVec:10,dbBytes:123,byKind:[]})}
+ const report=setup('memory-health',{command:x=>{check=x.run}}).checkHealth()
+ assert.doesNotMatch(JSON.stringify(report),/合成的模型报文/)
+ const owner={kind:'private',userId:'owner',chatId:'private:owner'}
+ const reply=await check('',owner)
+ assert.match(reply,/混合检索最近出现错误/)
+ assert.doesNotMatch(reply,/合成的模型报文/)
+ for(const msg of [{...group,userId:'owner'},{...owner,userId:'other'},{...owner,chatId:'private:other'},null])
+  assert.equal(await check('',msg),'请在主人私聊使用。')
 })

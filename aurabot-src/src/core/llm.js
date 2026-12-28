@@ -120,11 +120,18 @@ const isUnsupportedEffort = (error) => {
   return /UNSUPPORTED_REASONING_EFFORT|does not support reasoning effort|reasoning effort/i.test(msg)
 }
 
-async function runStream (llm, params) {
+async function runStream (llm, params, rejectPartial = false) {
   let out = ''
   for await (const chunk of llm.stream(params)) {
     if (!chunk) continue
-    if (chunk.type === 'text-delta') out += chunk.text
+    if (chunk.type === 'text-delta') {
+      if (rejectPartial && typeof chunk.text !== 'string') throw new Error('模型返回了无效的文本片段')
+      out += chunk.text
+    }
+    if (rejectPartial && chunk.type === 'finish' &&
+      ['max-tokens', 'length', 'timeout', 'blocked', 'cancelled', 'canceled', 'aborted'].includes(chunk.reason?.kind)) {
+      throw new Error('模型输出未完成')
+    }
     if (chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
       const f = chunk.reason.failure || {}
       const error = new Error('模型报错：' + (f.message || f.code || '未知'))
@@ -137,7 +144,7 @@ async function runStream (llm, params) {
 
 /**
  * @param {object} dsh 宿主 ctx
- * @param {{system:string, text:string, images?:Array<{data:string, mediaType:string}>, maxTokens?:number, temperature?:number, reasoningEffort?:string, cfg?:object}} o
+ * @param {{system:string, text:string, images?:Array<{data:string, mediaType:string}>, maxTokens?:number, temperature?:number, rejectPartial?:boolean, reasoningEffort?:string, cfg?:object}} o
  * @returns {Promise<string>}
  */
 export async function askModel (dsh, o) {
@@ -165,7 +172,7 @@ export async function askModel (dsh, o) {
   let effort = await pickReasoningEffort(dsh, t.provider, t.model, o.reasoningEffort === undefined ? 'low' : o.reasoningEffort)
   for (let attempt = 0; ; attempt++) {
     try {
-      return await runStream(llm, effort ? { ...base, reasoningEffort: effort } : base)
+      return await runStream(llm, effort ? { ...base, reasoningEffort: effort } : base, o.rejectPartial)
     } catch (error) {
       // 能力探测没查到 / 模型临时不认：去掉思考强度再来一次
       if (attempt === 0 && effort && isUnsupportedEffort(error)) {

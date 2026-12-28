@@ -37,7 +37,7 @@ function countLines(p) {
 export default {
   id: 'memory-health',
   name: '记忆健康自检',
-  version: '1.1.0',
+  version: '1.2.0',
   api: 1,
   description: '定期体检记忆同步滞后、向量积压/上限、冷库增长、提醒失败堆积与公开池异常，提供 /report 一键快照',
 
@@ -132,6 +132,14 @@ export default {
       const continuityCount = Object.keys(contData.chats || {}).length
       const scData = readJson(join(PD, 'modules-data/shared-context/recent.json'), { items: [] })
       const sharedContextItems = Array.isArray(scData.items) ? scData.items.length : 0
+      const pendingProfiles = Array.isArray(memRaw.pendingProfiles) ? memRaw.pendingProfiles.length : 0
+      const profileReasons = {}
+      if (pendingProfiles && pendingProfiles === memRaw.lastConsolidate?.pendingProfiles) {
+        for (const key of ['model', 'empty', 'changed', 'paused', 'deferred']) {
+          const n = memRaw.lastConsolidate.profileReasons?.[key]
+          if (Number.isSafeInteger(n) && n > 0 && n <= pendingProfiles) profileReasons[key] = n
+        }
+      }
 
       return {
         nodeVersion: process.version,
@@ -142,7 +150,7 @@ export default {
           pendingDays: Number(memRaw.lastConsolidate?.pendingDays)||0,
           pendingChats: Number(memRaw.lastConsolidate?.pendingChats)||0,
           heldChats: Number(memRaw.lastConsolidate?.heldChats)||0,
-          pendingProfiles: Array.isArray(memRaw.pendingProfiles)?memRaw.pendingProfiles.length:0,
+          pendingProfiles, profileReasons,
           unreadable: Number(memRaw.lastConsolidate?.unreadable)||0,
         },
         insightsCount,
@@ -151,7 +159,7 @@ export default {
         cold: { rows: cold?.rows ?? countLines(coldPath), recent7d: coldRecent7d, bytes: cold?.bytes ?? 0 },
         archiveLines,
         messageIndex: mi ? { total: mi.total, chats: mi.byChat?.length || 0, files: mi.files } : null,
-        hybrid,
+        hybrid: hybrid ? { ...hybrid, lastError: Boolean(hybrid.lastError) } : null,
         share: { count: shareIds.length, unsafe: shareUnsafe },
         world: { diaries, selfChars },
         continuityCount,
@@ -165,8 +173,10 @@ export default {
       const alerts = []
       const queue=m.consolidation
       if (queue.unreadable || queue.pendingProfiles || queue.pendingDays) {
+        const labels={model:'生成失败',empty:'回复无效',changed:'依据有变',paused:'暂停',deferred:'排队'}
+        const detail=Object.entries(queue.profileReasons).map(([key,n])=>labels[key]+' '+n).join('、')
         alerts.push({level:queue.unreadable?'error':'warn',key:'consolidation',
-          msg:'待整理 '+queue.pendingDays+' 天，待处理会话 '+queue.pendingChats+' 个，档案 '+queue.pendingProfiles+' 份，读取异常 '+queue.unreadable+' 份'})
+          msg:'待整理 '+queue.pendingDays+' 天，待处理会话 '+queue.pendingChats+' 个，档案 '+queue.pendingProfiles+' 份'+(detail?'（'+detail+'）':'')+'，读取异常 '+queue.unreadable+' 份'})
       }
 
       // 1) Node 版本 (node:sqlite experimental 警告/兼容锚点)
@@ -190,7 +200,7 @@ export default {
           alerts.push({ level: 'warn', key: 'vecNearCap', msg: `hybrid 索引已达 ${m.hybrid.total} 条，接近 1 万条软上限` })
         }
         if (m.hybrid.lastError) {
-          alerts.push({ level: 'warn', key: 'hybridErr', msg: `memory-hybrid 最近报错：${m.hybrid.lastError}` })
+          alerts.push({ level: 'warn', key: 'hybridErr', msg: '混合检索最近出现错误，请查看本机日志' })
         }
       }
 
@@ -259,7 +269,9 @@ export default {
     api.command({
       name: '记忆体检',
       desc: '/记忆体检 —— 查看记忆各层实时统计与健康状态',
-      run: async () => {
+      run: async (_arg, msg) => {
+        const owner = ownerQQ()
+        if (!owner || msg?.kind !== 'private' || String(msg.userId || '') !== owner || msg.chatId !== 'private:' + owner) return '请在主人私聊使用。'
         const r = checkHealth()
         const m = r.metrics
         const byKind = (m.hybrid?.byKind || []).map((x) => `${x.kind}:${x.withVec}/${x.count}`).join(' ')
@@ -276,7 +288,7 @@ export default {
 
     api.later(90_000, () => { periodicCheck().catch(() => {}) })
     api.every(Math.max(1, Number(api.settings().checkHours) || 6) * 3600_000, () => { periodicCheck().catch(() => {}) }, '记忆系统健康体检')
-    api.log.info('记忆健康自检 v1.1.0 已挂上（/report 与每 6 小时自检）')
+    api.log.info('记忆健康自检 v1.2.0 已挂上（/report 与每 6 小时自检）')
     return { checkHealth, collectMetrics }
   },
 }

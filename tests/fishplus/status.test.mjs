@@ -11,7 +11,7 @@ const state={
 }
 const sample={
  state,room:{ok:true,asleep:true},life:{ok:true,asleep:true,sleepWindow:['23:30','09:00']},
- health:{ok:false,metrics:{hotActive:11,hybrid:{pending:0},consolidation:{pendingProfiles:1}},alerts:[{level:'warn',msg:'demo name'}]},
+ health:{ok:false,metrics:{hotActive:11,hybrid:{pending:0},consolidation:{pendingProfiles:1,profileReasons:{demo:1,empty:1,model:'secret'}}},alerts:[{level:'warn',msg:'demo name'}]},
   town:{ok:true,pendingCount:3,heldCount:1,recent:[{text:'secret text'}]}
 }
 const now=Date.parse('2026-12-28T00:00:00+08:00')
@@ -21,6 +21,7 @@ test('输出只有数量与检查结果，不包含账号、聊天、告警正�
  assert.equal(a.status,'attention')
  assert.equal(a.checks.account,true)
  assert.equal(a.summary.pendingProfiles,1)
+ assert.deepEqual(a.summary.profileReasons,{empty:1})
  assert.equal(a.summary.activeModules,1)
  assert.equal(a.summary.alerts,1)
  assert.doesNotMatch(JSON.stringify(a),/demo|secret|private|message|title/)

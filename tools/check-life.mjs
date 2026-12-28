@@ -24,6 +24,12 @@ export function summarize({state,room,life,health,town},now=Date.now()){
  const next=purpose?.status?.nextFireAt
  const modules=Array.isArray(state?.modules)?state.modules:[]
  const alerts=Array.isArray(health?.alerts)?health.alerts:[]
+ const queue=health?.metrics?.consolidation
+ const profileReasons={}
+ for(const kind of ['model','empty','changed','paused','deferred']){
+  const n=quantity(queue?.profileReasons?.[kind])
+  if(n && n<=quantity(queue.pendingProfiles))profileReasons[kind]=n
+ }
  const checks={
   status:state?.ok===true,
   receiving:cfg?.enabled===true && cfg?.dryRun===false,
@@ -45,7 +51,7 @@ export function summarize({state,room,life,health,town},now=Date.now()){
   asleep:typeof life?.asleep==='boolean'?life.asleep:null,nextCheck:clock(next),
   pendingTown:quantity(town?.pendingCount),heldTown:quantity(town?.heldCount),
   memory:quantity(health?.metrics?.hotActive),pendingVectors:quantity(health?.metrics?.hybrid?.pending),
-  pendingProfiles:quantity(health?.metrics?.consolidation?.pendingProfiles),alerts:health?.metrics ? alerts.length:null
+  pendingProfiles:quantity(queue?.pendingProfiles),profileReasons,alerts:health?.metrics ? alerts.length:null
  }}
 }
 export async function inspect(){

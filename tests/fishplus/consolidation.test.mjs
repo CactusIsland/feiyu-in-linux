@@ -41,6 +41,24 @@ beforeEach(()=>{
 })
 after(()=>rmSync(dir,{force:true,recursive:true}))
 
+test('中途关闭记忆会保留流水，丢弃正在生成的提炼结果，并停止新增请求',async t=>{
+ t.after(()=>{cfg.memory.enabled=true})
+ data[old]=[...block('group:a','合成一'),...block(chat.chatId,'合成二')]
+ reply=async()=>{cfg.memory.enabled=false;return '[{"text":"关闭后不能新增的合成内容"}]'}
+ const partial=await svc.consolidate()
+ assert.equal(partial.partial,true)
+ assert.equal(partial.pendingChats,2)
+ assert.equal(calls.length,1)
+ assert.equal(rows().items.length,0)
+ assert.equal(data[old].length,6)
+ assert.equal((await svc.consolidate()).ok,false)
+ assert.equal(calls.length,1)
+ cfg.memory.enabled=true
+ reply=async()=>'[]'
+ assert.equal((await svc.consolidate()).pendingChats,0)
+ assert.equal(data[old],undefined)
+})
+
 test('一条会话失败不能清掉整日流水，重启只重试未完成部分',async()=>{
   data[old]=[...block('group:a','港口船票'),...block(chat.chatId,'秋日计划')]
   reply=async text=>{if(text.includes('秋日计划')) throw Error('模型暂不可用'); return '[]'}
