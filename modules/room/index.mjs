@@ -38,7 +38,7 @@ const MODE_TEXT = {
   sleep: '在卧室的床上睡觉',
   work: '在书房的电脑前玩电脑',
   eat: '在厨房的餐桌边吃饭',
-  sofa: '在客厅的沙发上窝着打盹',
+  sofa: '在客厅的沙发上歇着',
   bath: '在卫生间泡澡',
   balcony: '在阳台吹风发呆',
   idle: '在家里站着',
@@ -88,7 +88,7 @@ function ago(ts) {
 export default {
   id: 'room',
   name: '她的家',
-  version: '3.2.0',
+  version: '3.3.0',
   api: 1,
   description: '她的一套 100㎡ 小房子（玄关/卧室/书房/客厅/厨房/卫生间/阳台）：点家具她就过去，房间里的事都会记下来，聊天时她知道，也能自己操控她',
 
@@ -191,6 +191,11 @@ export default {
       return reply || note
     }
 
+    function bodyAction(key) {
+      const body = api.use('life-state')
+      if (typeof body?.[key] !== 'function') throw new Error('身体状态尚未同步')
+      body[key]()
+    }
     function command(action, where, text, source = 'ai') {
       lastCmdAt = Date.now()
       const a = String(action || '').trim()
@@ -199,7 +204,7 @@ export default {
       const goRoom = ALIAS[target] || (isRoom(target) ? target : '')
 
       if (low === 'sleep' || a === '睡' || a === '睡觉') {
-        api.use('life-state')?.sleep?.()
+        bodyAction('sleep')
         setAct({ do: 'sleep', room: 'bedroom', clip: homeLife.sleepClip() })
         setScene('sleep', source, '她走回卧室睡觉了', 'bedroom')
         return '她走回卧室，躺到床上睡了'
@@ -217,7 +222,7 @@ export default {
       if (low === 'sofa' || a === '沙发' || a === '躺沙发') {
         setAct({ do: 'sofa', room: 'living' })
         setScene('sofa', 'ai', '她窝到客厅沙发上去了', 'living')
-        return '她走进客厅，窝到沙发上打盹了'
+        return '她走进客厅，窝到沙发上歇一会儿'
       }
       if (low === 'bath' || a === '泡澡' || a === '洗澡' || a === '浴室') {
         setAct({ do: 'bath', room: 'bath' })
@@ -231,7 +236,7 @@ export default {
       }
       if (low === 'feed' || a === '喂饭' || a === '喂') return feedRice(source, text)
       if (low === 'wake' || a === '醒' || a === '起床' || a === '站' || a === '站起来') {
-        api.use('life-state')?.wake?.()
+        bodyAction('wake')
         setAct({ do: 'wake', room: scene.room })
         setScene('idle', source, '她被叫起来了', scene.room)
         return '她站起来了'
@@ -496,7 +501,7 @@ export default {
         mood: currentMood(), moodReason: '',
         energy: Math.round(Number(st.energy) || 0),
         hunger: Math.round(Number(st.hunger) || 0),
-        asleep: Boolean(st.asleep),
+        asleep: typeof st.asleep === 'boolean' ? st.asleep : null,
         sleepSince: Number(st.sleepSince) || 0,
         lastWake: Number(st.lastWake) || 0,
         lastMeal: Number(st.lastMeal) || 0,
@@ -521,8 +526,12 @@ export default {
       let b = {}
       try { b = await api.core.http.body(req) } catch {}
       const act = String(b.do || q.do || 'jump')
-      const msg = command(act, b.where || q.where, b.text || q.text, 'owner')
-      return { ok: true, message: msg, action: lastAct }
+      try {
+        const msg = command(act, b.where || q.where, b.text || q.text, 'owner')
+        return { ok: true, message: msg, action: lastAct }
+      } catch {
+        return { ok: false, error: '小家和身体还没同步好，请稍后再试。' }
+      }
     })
     api.route('/feed', async (req, res) => {
       if (!isAllowed(req)) return denyApi(res)

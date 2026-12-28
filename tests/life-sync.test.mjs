@@ -38,7 +38,10 @@ function setup(clock, { settings = {}, auto = {}, existing, day, followBody = tr
       createRequire: () => noop, mkdirSync: noop, existsSync: file => t.files.has(file),
       readFileSync: file => { if (!t.files.has(file)) throw Error('fixture missing'); return t.files.get(file) },
       writeFileSync: (file, value) => t.files.set(file, value),
-      renameSync: (a, b) => { t.files.set(b, t.files.get(a)); t.files.delete(a) },
+      renameSync: (a, b) => {
+        if(t.blockWrite && b===bodyFile) throw Error('synthetic write failure')
+        t.files.set(b, t.files.get(a)); t.files.delete(a)
+      },
     }, { timeout: 2000 })
   }
   t.shared = vm(code.shared + '\n;({dayPlan,quietNow,scheduleText,commonState})', { currentMoodValue, moodLabel })
@@ -51,7 +54,9 @@ function setup(clock, { settings = {}, auto = {}, existing, day, followBody = tr
     context: fn => { t.contexts[id] = fn },
     command: cmd => { t.commands[cmd.name] = (arg, msg = { kind: 'private', userId: '1', chatId: 'private:1' }) => cmd.run(arg, msg) },
     route: (path, fn) => { t.routes[id + path] = fn }, every: (_, fn, label) => { t.timers[label] = fn },
-    on: noop, later: noop, tool: noop, defineTool: tool => tool, rule: noop, log: { info: noop, warn: text => assert.fail(text) },
+    on: noop, later: noop, tool: noop, defineTool: tool => tool, rule: noop, log: { info: noop, warn: text => {
+      if (!(t.blockWrite && text.includes('synthetic write failure'))) assert.fail(text)
+    }},
   })
   const body = vm(code.body + '\n;plugin')
   t.life = modules['life-state'] = body.setup(api('life-state', { ...body.defaults, ...settings }))
@@ -66,6 +71,86 @@ function setup(clock, { settings = {}, auto = {}, existing, day, followBody = tr
   t.tick = t.timers['小家自主生活']
   return t
 }
+
+test('午间小睡跨重启沿用同一结束时刻，三个入口一同静默，到点安静醒来', async () => {
+  const t=setup('12:35')
+  assert.match(await t.commands['小睡'](),/12:55/)
+  assert.equal(t.life.nextWakeAt(),at('12:55'))
+  assert.equal(t.shared.quietNow(),true)
+  assert.equal((await t.scene()).mode,'sleep')
+  const p=setup('12:45',{existing:t.files})
+  assert.equal(p.life.isAsleep(),true)
+  assert.equal(p.shared.quietNow(),true)
+  assert.match(await p.commands['小睡']('1小时'),/12:55/)
+  assert.equal(p.saved().sleepOverride.until,at('12:55'))
+  p.now=at('12:55')-1
+  assert.equal(p.shared.quietNow(),true)
+  p.now+=1
+  assert.equal(p.shared.quietNow(),false)
+  assert.equal(p.life.state().asleep,false)
+  assert.equal((await p.scene()).mode,'idle')
+  assert.equal(p.saved().lastWake,at('12:55'))
+  assert.equal(p.saved().sleepOverride,undefined)
+  assert.equal(p.gifs.length,0)
+})
+
+test('主人提前叫醒后旧小睡时间不会再次改动状态，夜间仍受固定勿扰约束',async()=>{
+  const t=setup('13:00')
+  assert.match(await t.commands['小睡']('半小时'),/13:30/)
+  t.now=at('13:06')
+  await t.commands['起床']()
+  t.now=at('13:30')
+  assert.equal(t.life.state().lastWake,at('13:06'))
+  assert.equal(t.shared.quietNow(),false)
+  t.now=at('23:25')
+  assert.match(await t.commands['小睡']('10分钟'),/明天.*09:00/)
+  t.now=at('23:36')
+  assert.equal(t.shared.quietNow(),true)
+  assert.equal(t.life.state().asleep,true)
+  assert.equal(t.life.nextWakeAt(),at('09:00',29))
+  t.now=at('09:00',29)
+  assert.equal(t.life.state().asleep,false)
+})
+
+test('小睡只接受主人私聊，时长输入有边界，拒绝时不改身体',async()=>{
+  const t=setup('12:25')
+  for(const msg of [
+    {kind:'group',userId:'1',chatId:'group:demo'},
+    {kind:'private',userId:'other',chatId:'private:1'},
+    {kind:'private',userId:'1',chatId:'private:other'},null
+  ]) assert.match(await t.commands['小睡']('10',msg),/主人私聊/)
+  for(const arg of ['-3','0','3.5','181','4小时','1小时90分','睡到明年']) {
+    assert.match(await t.commands['小睡'](arg),/分钟/)
+    assert.equal(t.life.isAsleep(),false)
+  }
+  assert.match(await t.commands['小睡']('１小时 ３０ 分钟'),/13:55/)
+  assert.equal(t.life.nextWakeAt(),at('13:55'))
+})
+
+test('时段配置不自动入睡时，小睡仍可按时结束',async()=>{
+  const t=setup('15:00',{settings:{sleepStart:'08:00',sleepEnd:'08:00'}})
+  assert.match(await t.commands['小睡']('1'),/15:01/)
+  assert.equal(t.shared.quietNow(),true)
+  t.now=at('15:01')
+  assert.equal(t.life.state().asleep,false)
+  assert.equal(t.shared.quietNow(),false)
+})
+
+test('身体无法落盘时不向页面和小镇报告虚假的小睡或起床',async()=>{
+  const t=setup('13:10')
+  t.blockWrite=true
+  assert.match(await t.commands['小睡']('20'),/没能保存/)
+  assert.equal(t.life.isAsleep(),false)
+  assert.equal(t.shared.quietNow(),false)
+  assert.notEqual((await t.scene()).mode,'sleep')
+  t.blockWrite=false
+  await t.commands['小睡']('20')
+  t.blockWrite=true
+  assert.equal((await t.request('room/action',{do:'wake'})).ok,false)
+  assert.equal(t.life.isAsleep(),true)
+  assert.equal(t.shared.quietNow(),true)
+  assert.equal((await t.scene()).mode,'sleep')
+})
 
 for (const [clock, asleep] of [['08:59', false], ['23:29', true]]) {
   for (const first of ['身体', '房间', '家', 'context', 'state', 'home', 'petstate']) {

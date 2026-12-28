@@ -28,6 +28,7 @@ test('模块缺失时如实省略，不把取不到的数据报作零，帮助�
   const {commands,service}=fixture({'life-state':undefined,'town-notify':undefined,reminders:undefined,memory:{lastConsolidate:()=>{throw Error('offline')}}})
   assert.doesNotMatch(service.compose(t),/0 次|0 项|0 条|undefined|NaN|07:00/)
   assert.match(await commands.鱼助手('',dm),/回想/)
+  assert.match(await commands.鱼助手('',dm),/小睡 20分钟/)
   for(const msg of [{...dm,kind:'group',chatId:'group:g'},{...dm,userId:'x'},null]){
     assert.doesNotMatch(await commands.小鱼日报('',msg),/平平常常/)
     assert.doesNotMatch(await commands.鱼助手('',msg),/回想/)

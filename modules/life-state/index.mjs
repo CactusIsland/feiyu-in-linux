@@ -8,7 +8,7 @@
 //
 // 面板可调作息和衰减速度；主人可以用 /身体 /喂饭 /睡觉 /起床。
 
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 
 const HOUR = 3600_000
@@ -40,6 +40,21 @@ function duringSleep(at, plan, override) {
   const { start, end } = plan
   return start < end ? minute >= start && minute < end : start !== end && (minute >= start || minute < end)
 }
+function napMinutes(raw) {
+  const arg = String(raw ?? '').normalize('NFKC').trim().replace(/\s+/g, '')
+  if (!arg) return 20
+  if (arg === '半小时') return 30
+  const hm = arg.match(/^([1-3])小时(?:(\d{1,2})分(?:钟)?)?$/)
+  const m = arg.match(/^(\d{1,3})(?:分(?:钟)?)?$/)
+  if (hm && Number(hm[2]) >= 60) return null
+  const total = hm ? Number(hm[1]) * 60 + Number(hm[2] || 0) : Number(m?.[1])
+  return total >= 1 && total <= 180 ? total : null
+}
+function wakeEstimate(at, now) {
+  if (!at) return '可以用 /起床 叫醒我'
+  const label = new Date(at + 8 * HOUR).toISOString().slice(11,16)
+  return '预计' + (localDay(at) > localDay(now) ? '明天 ' : ' ') + label + ' 醒来'
+}
 function amount(value, fallback) {
   return value != null && String(value).trim() && Number.isFinite(Number(value)) && Number(value) >= 0
     ? Number(value) : fallback
@@ -49,7 +64,7 @@ function amount(value, fallback) {
 export default {
   id: 'life-state',
   name: '作息与身体',
-  version: '1.2.0',
+  version: '1.3.0',
   api: 1,
   description: '管理精力、饥饿和睡眠。睡觉时暂停主动活动，仍可回复主人。',
 
@@ -102,7 +117,14 @@ export default {
       lastMeal: 0,
       lastMoodNudge: 0,
     }
-    try { state = { ...state, ...(JSON.parse(readFileSync(file(), 'utf8')) || {}) } } catch (error) {}
+    if (existsSync(file())) {
+      let saved
+      try { saved = JSON.parse(readFileSync(file(), 'utf8').replace(/^\uFEFF/, '')) } catch {}
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+        throw new Error('身体状态无法读取，已保留原文件')
+      }
+      state = { ...state, ...saved }
+    }
     // 只从当前版本起记实际进食。旧版 lastMeal 继续约束间隔，不据此推测早先吃过什么。
     // 与身体数值同一次落盘；明细只给本地厨房，避免发到普通状态页或聊天上下文。
     const previous = state.mealLog
@@ -133,8 +155,10 @@ export default {
       try {
         writeFileSync(path + '.tmp', JSON.stringify({ ...state, mealLog: journal }, null, 2), { mode: 0o600 })
         renameSync(path + '.tmp', path)
+        return true
       } catch (error) {
         api.log.warn('身体状态写入失败：' + error.message)
+        return false
       }
     }
 
@@ -276,18 +300,38 @@ export default {
       return '吃饱了：精力 ' + Math.round(state.energy) + '/100，肚子 ' + Math.round(state.hunger) + '/100。'
     }
 
-    function setManualSleep(asleep) {
+    function setManualSleep(asleep, minutes = 0) {
       catchUp()
+      const previous = { ...state }
       const now = Date.now()
       const plan = schedule(cfg())
-      const until = plan.start === plan.end ? 0 : nextClock(now, asleep ? plan.end : plan.start)
+      const until = minutes ? now + minutes * MINUTE
+        : plan.start === plan.end ? 0 : nextClock(now, asleep ? plan.end : plan.start)
       if (asleep || until) state.sleepOverride = { asleep, at: now, until }
       else delete state.sleepOverride
       state.asleep = asleep
       if (asleep) state.sleepSince = now
       else state.lastWake = now
-      save()
+      if (!save()) {
+        state = previous
+        throw new Error('作息暂时无法保存，已保留原来的状态')
+      }
       syncRoom()
+    }
+    function nap(arg, msg) {
+      const owner = String(api.config().ownerQQ || '')
+      if (!owner || msg?.kind !== 'private' || String(msg.userId || '') !== owner ||
+        msg.chatId !== 'private:' + owner) return '请在主人私聊使用。'
+      const minutes = napMinutes(arg)
+      if (minutes == null) return '小睡可以选 1 到 180 分钟，例如 /小睡 20分钟。不填时长默认 20 分钟。'
+      syncBoundary()
+      if (isAsleep()) return '已经在睡啦，' + wakeEstimate(nextWakeAt(), Date.now()) + '。'
+      try { setManualSleep(true, minutes) }
+      catch { return '刚才没能保存小睡时间，等会儿再试。' }
+      const now = Date.now(), wakeAt = nextWakeAt(now)
+      const merged = wakeAt > state.sleepOverride.until
+      return (merged ? '我先眯一会儿，接着按作息睡，' : '那我眯 ' + minutes + ' 分钟，') +
+        wakeEstimate(wakeAt, now) + '。想提前叫醒我就发 /起床。'
     }
     function sleep() {
       setManualSleep(true)
@@ -320,6 +364,11 @@ export default {
       name: '睡觉',
       desc: '让她去睡',
       run: async (arg, msg) => sleep(msg?.chatId),
+    })
+    api.command({
+      name: '小睡',
+      desc: '/小睡 20分钟，暂停主动活动，到点按作息恢复。只在主人私聊使用',
+      run: nap,
     })
     api.command({
       name: '起床',

@@ -1,5 +1,5 @@
 // Small persistent simulation: no model calls, no extra process, one 30-second timer.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const GOODS = [
@@ -20,7 +20,7 @@ export const RECIPES=[
 export const ROUTINES=[
  {id:'morning',name:'元气早晨',hours:'09:00–10:00',steps:[['bath','idle','晨间刷牙','起床后先去洗漱'],['kitchen','idle','碎碎念-擦桌碎碎念','收拾一下厨房'],['kitchen','eat','吃早餐','慢慢吃早餐'],['balcony','balcony','超大伸懒腰','去阳台伸个懒腰']]},
  {id:'focus',name:'专注的一天',hours:'10:00–12:00 / 14:00–18:00',steps:[['study','work','写代码','坐到电脑前写代码'],['study','work','工作状态-思考冒泡','遇到问题，想一想'],['study','work','轻快记录','把灵感记在本子上'],['balcony','balcony','东张西望','工作一阵，出来透透气']]},
- {id:'lunch',name:'下厨与午休',hours:'12:00–14:00',steps:[['kitchen','idle','碎碎念-擦桌碎碎念','准备午饭'],['kitchen','eat','吃午餐','午饭时间到了'],['living','sofa','睡觉第三段','午后在沙发上歇一会儿']]},
+ {id:'lunch',name:'下厨与午休',hours:'12:00–14:00',steps:[['kitchen','idle','碎碎念-擦桌碎碎念','准备午饭'],['kitchen','eat','吃午餐','午饭时间到了'],['living','sofa','摇扇纳凉','午后在沙发上歇一会儿']]},
  {id:'leisure',name:'自由的傍晚',hours:'18:00–22:30',steps:[['balcony','balcony','凭空生花','照顾阳台上的花'],['living','idle','可爱宅舞','在客厅跳一小段舞'],['kitchen','eat','吃晚餐','吃一顿热乎乎的晚饭'],['living','idle','撸猫','和小猫玩一会儿'],['study','work','原地专心玩魔方','给自己找点乐子']]},
  {id:'night',name:'晚安仪式',hours:'22:30–09:00',steps:[['bath','bath','悠闲哼歌','洗个舒服的热水澡'],['bedroom','idle','哈欠连天','睡前伸伸懒腰'],['bedroom','sleep','睡觉第二段','关灯，钻进被窝睡觉']]},
  {id:'companion',name:'一起玩吧',hours:'陪玩时',steps:[['living','idle','女仆屈膝礼仪','欢迎你来陪她'],['living','idle','三球抛接','给你表演抛接小球'],['living','idle','下五子棋','摆好棋盘等你一起玩'],['balcony','balcony','鲸鱼吐泡泡特效','和你一起看阳台上的小泡泡']]}
@@ -30,11 +30,11 @@ export const LEGACY_ACTIONS=['睡觉第二段','睡觉第三段','认真工作',
 export const DEFAULT_BINDINGS={
  'event:pat':'点击回应-开心跃动','event:drag':'被鼠标拖拽悬空反馈','event:walk':'螃蟹走路',
  'mode:idle':'待机呼吸休闲','mode:sleep':'睡觉第二段','mode:work':'写代码','mode:eat':'吃白饭',
- 'mode:sofa':'睡觉第三段','mode:bath':'悠闲哼歌','mode:balcony':'东张西望',
+ 'mode:sofa':'摇扇纳凉','mode:bath':'悠闲哼歌','mode:balcony':'东张西望',
  'hall:鞋柜':'女仆屈膝礼仪','hall:门口':'点击回应-元气挥手',
  'bedroom:床':'睡觉第二段','bedroom:衣柜':'整体换装试色',
  'study:电脑桌':'写代码','study:书架':'轻快记录',
- 'living:沙发':'睡觉第三段','living:茶几':'原地专心玩魔方','living:电视':'摇扇纳凉',
+ 'living:沙发':'摇扇纳凉','living:茶几':'原地专心玩魔方','living:电视':'摇扇纳凉',
  'kitchen:餐桌':'吃午餐','kitchen:灶台':'碎碎念-擦桌碎碎念','kitchen:冰箱':'是啊，吃什么',
  'bath:浴缸':'悠闲哼歌','bath:洗衣机':'工作状态-忙碌点按',
  'balcony:小圆桌':'悠闲哼歌','balcony:花架':'凭空生花',
@@ -135,10 +135,27 @@ function wantsMeal({body, plan, now, lastMeal, entries, routine, mode}) {
 
 export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEvent,getLastCommand}) {
  const file=join(dir,'home-life.json');let data;
- try{data=JSON.parse(readFileSync(file,'utf8'))}catch{}
+ if (existsSync(file)) {
+   try { data = JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,'')); } catch {}
+   if (!data || typeof data !== 'object' || Array.isArray(data) ||
+       (data.bindings !== undefined && (!data.bindings || typeof data.bindings !== 'object' || Array.isArray(data.bindings)))) {
+     throw new Error('小家状态无法读取，已保留原文件');
+   }
+ }
  data={version:1,coins:120,pantry:{rice:4,egg:2,tomato:2,greens:2,fish:1,milk:1},dishes:{},cooking:null,bindings:{},auto:{enabled:true,routine:'schedule',step:0,nextAt:Date.now()+120000,pauseUntil:0,current:'刚刚搬进新家',lastRoutine:'',lastMeal:0},claimedDay:'',...data};
  const save=()=>{writeFileSync(file+'.tmp',JSON.stringify(data,null,2));renameSync(file+'.tmp',file)};
- if(data.bindingDefaultsVersion!==1){data.bindings={...DEFAULT_BINDINGS,...data.bindings};data.bindingDefaultsVersion=1;save()}
+ if (!data.bindingDefaultsVersion) {
+   data.bindings = { ...DEFAULT_BINDINGS, ...data.bindings };
+   data.bindingDefaultsVersion = 2;
+   save();
+ } else if (data.bindingDefaultsVersion === 1) {
+   // Only replace the former factory choices. Keep cleared keys and custom clips.
+   for (const key of ['mode:sofa', 'living:沙发', 'routine:lunch:2']) {
+     if (data.bindings?.[key] === '睡觉第三段') data.bindings[key] = DEFAULT_BINDINGS[key];
+   }
+   data.bindingDefaultsVersion = 2;
+   save();
+ }
  let lastAutoAt=0;
  function ownerTouch(){data.auto.pauseUntil=Date.now()+180000;save()}
  function syncSleep(asleep) {
@@ -292,6 +309,7 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
   if (scene.by === 'owner' && scene.at > lastAutoAt && now - scene.since < 180000) return;
 
   const asleep = life?.isAsleep?.(now) ?? body.asleep;
+  if (typeof asleep !== 'boolean') return;
   const plan = api.core?.dayPlan?.(now, asleep);
   let routine = a.routine === 'schedule' ? (plan?.routine || 'companion') : a.routine;
   if (asleep) {
@@ -316,7 +334,7 @@ export function createLifestyle({api,dir,getScene,setScene,setAct,feedRice,logEv
    delay = Math.min(20*60000, Math.max(30000, (life?.nextWakeAt?.(now) || now+20*60000) - now));
   } else if ((body.energy ?? 100) < 15 && routine !== 'companion') {
    room = 'living'; mode = 'sofa';
-   binding = data.bindings['mode:sofa'] || '睡觉第三段';
+   binding = data.bindings['mode:sofa'] || DEFAULT_BINDINGS['mode:sofa'];
    note = '有点累，先在沙发上休息一会儿';
   } else if (shouldEat) {
    const choice = selectDish(data,entries,plan);

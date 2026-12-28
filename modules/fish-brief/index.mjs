@@ -8,6 +8,7 @@ const pct = x=>Number.isFinite(x)?Math.round(x)+'/100':'未知'
 const help = [
   '想看近况',
   '/小鱼日报   /三餐   /厨房   /口味',
+  '/小睡 20分钟   /起床',
   '/小镇近况 昨天   /补看',
   '想接着聊',
   '/接上，确认后回「继续」',
@@ -18,7 +19,7 @@ const help = [
   '/记忆体检   /身体',
 ].join('\n')
 export default {
-  id:'fish-brief', name:'小鱼日报', version:'1.1.0', api:1,
+  id:'fish-brief', name:'小鱼日报', version:'1.1.1', api:1,
   description:'主人私聊按需查看身体、进食、小镇、近期提醒和记忆进度。没有定时推送。',
   defaults:{enabled:true},
   settings:[{key:'enabled',type:'switch',label:'允许主人私聊查看日报'}],

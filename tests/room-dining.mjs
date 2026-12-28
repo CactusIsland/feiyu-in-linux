@@ -65,6 +65,28 @@ test('B03 sleep clip, custom binding, no GIF',()=>{
  assert.equal(r.act().clip,'睡觉第三段')
  assert.equal(r.gifs.length,0)
 })
+test('身体还未连上时不能假装睡醒，页面显示待同步且不改场景',async()=>{
+ const r=setup({noBody:true,time:at('12:45')})
+ const initial=(await r.request('room/state')).room.mode
+ assert.equal((await r.request('room/state')).asleep,null)
+ for(const action of ['sleep','wake']){
+  const result=await r.request('room/action',{do:action})
+  assert.equal(result.ok,false)
+  assert.match(result.error,/同步/)
+  assert.equal((await r.request('room/state')).room.mode,initial)
+ }
+ r.advance(4)
+ r.tick()
+ assert.equal((await r.request('room/state')).room.mode,initial)
+})
+test('损坏的旧文件不能被默认作息和动作升级覆盖',()=>{
+ for(const file of ['room/home-life.json','body/state.json']){
+  const r=setup()
+  r.files.set(file,'{"partial":')
+  assert.throws(()=>setup({existing:r.files}),/保留/)
+  assert.equal(r.files.get(file),'{"partial":')
+ }
+})
 test('B03 kitchen fallback, no purchased ingredients',()=>{
  const r=setup({state:{hunger:70},pantry:{rice:0,egg:1,milk:1}})
  r.tick()
@@ -84,7 +106,7 @@ test('B03 never pretend to eat during cooldown',()=>{
 })
 test('B03 low energy rest uses matching clip while awake',()=>{
  const r=setup({state:{energy:12},auto:{routine:'focus',lastRoutine:'focus'}})
- r.tick();assert.equal(r.act().do,'sofa');assert.equal(r.act().clip,'睡觉第三段')
+ r.tick();assert.equal(r.act().do,'sofa');assert.equal(r.act().clip,'摇扇纳凉')
 })
 test('B04 0 allowed for initial, hourly and feeding values',()=>{
  const settings={energyStart:0,hungerStart:0,energyDecayPerHour:0,hungerGainPerHour:0,energySleepGainPerHour:0,hungerSleepGainPerHour:0,feedEnergy:0,feedHunger:0}
@@ -219,6 +241,13 @@ test('room sleep button, wake button, bed, passive render and mood meter',async(
  await ui.mode('sleep')
  assert.equal(r.life.state().asleep,false)
  assert.equal(button.textContent,'☾ 去休息')
+ env.m.asleep=null
+ ui.render()
+ assert.equal(button.disabled,true)
+ assert.match(button.textContent,/同步/)
+ await ui.mode('sleep')
+ assert.equal(actions.length,2)
+ env.m.asleep=false
  await ui.furniture({label:'床',mode:'sleep'})
  assert.equal(r.life.state().asleep,true)
  assert.deepEqual(actions,['sleep','wake','sleep'])
@@ -228,6 +257,26 @@ test('room sleep button, wake button, bed, passive render and mood meter',async(
 const owner = {kind:'private',userId:'1',chatId:'private:1'}
 const stocks = {rice:8,egg:8,tomato:8,greens:8,fish:8,milk:8}
 const allFoods = () => ({...stocks})
+test('午休是醒着的沙发休息，仅迁移旧的睡眠默认动作并保留自选动作',async()=>{
+ const r=setup({time:at('12:55'),state:{lastMeal:at('12:52')},auto:{routine:'lunch',lastRoutine:'lunch',step:2}})
+ const prior=r.kitchen()
+ prior.bindingDefaultsVersion=1
+ prior.bindings={'routine:lunch:2':'睡觉第三段','mode:sofa':'迷糊犯困','living:沙发':'睡觉第三段','mode:sleep':'睡觉第三段'}
+ r.files.set('room/home-life.json',JSON.stringify(prior))
+ const p=setup({time:r.time(),existing:r.files})
+ p.tick()
+ assert.equal(p.act().do,'sofa')
+ assert.equal(p.act().clip,'摇扇纳凉')
+ assert.equal(p.life.isAsleep(),false)
+ assert.equal(p.kitchen().bindings['mode:sofa'],'迷糊犯困')
+ assert.equal(p.kitchen().bindings['living:沙发'],'摇扇纳凉')
+ assert.equal(p.kitchen().bindings['mode:sleep'],'睡觉第三段')
+ const changed=p.kitchen()
+ changed.bindings['routine:lunch:2']='睡觉第三段'
+ p.files.set('room/home-life.json',JSON.stringify(changed))
+ assert.equal(setup({time:p.time(),existing:p.files}).kitchen().bindings['routine:lunch:2'],'睡觉第三段')
+})
+
 function plan(at, asleep) {
   const day = Math.floor((at + 8*60*MIN) / (1440*MIN)) * 1440*MIN - 8*60*MIN
   const min = (at-day)/MIN
