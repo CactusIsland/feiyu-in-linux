@@ -95,6 +95,8 @@ personas/            脱敏后的人格示例
 
 ## 文档
 
+- [部署后的只读巡检、共享人格与回归测试](docs/companion-memory.md#安装与验证)
+
 - [架构](docs/architecture.md)
 - [部署](docs/deployment.md)
 - [记忆系统](docs/memory.md)

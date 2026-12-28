@@ -50,6 +50,10 @@ SQLite 先按权限和时间限定向量，逐条计算相似度，只为入选�
 
 部署后在运行 DSH 的 Linux 主机上执行 `node tools/check-life.mjs`。该命令只查询本机回环地址的状态，不生成消息。它核对账号匹配、网关连接、房间与身体状态、静默时段、下次计划、小镇与记忆进度。只输出检查布尔值、时间和数量，不展示聊天、提示词、真实账号或原始告警。记忆体检会更新检查时间。`attention` 表示功能检查通过且有待处理告警，`failed` 表示有关键检查未通过，进程退出码为 1。
 
+在已安装的副本中以运行服务的用户执行 `node tools/check-life.mjs --shared`。该选项会读取本机的人格卡和共享适配器，核对公开语气、主模型、小镇静默和实时心情。数据目录采用服务的 `DSH_HOME` 或 `AURABOT_DATA_DIR`。只输出检查结果，不打印人格正文。服务端的个性化设置和对话不会被改写。
+
+若使用了带有 `manifest.json`、`applied` 和可选 `reverted` 标志的逐次发布目录，可用 `python3 -B tools/check-release.py <较早发布目录> <较晚发布目录>` 复核文件。按实际顺序传入所有目录，后一次改动覆盖前一次的预期值。工具以只读方式比对本机清单、文件内容和 DSH 硬链接，不验证清单的来源。默认应用根目录为 `/opt/fish`，数据根目录为 `/var/lib/dsh`，可用 `--app` 和 `--dsh` 指定。
+
 1. 先备份宿主源码、用户模块、配置、记忆及索引。升级时一起部署 `aurabot-src/src` 和相关 `modules`，尤其不能遗漏新增的 JS 文件。原始记录和数据库不随源码分发。
 2. 使用 Node.js 24，确保内置 `node:sqlite` 支持 FTS5。命令基础功能不需要外部向量接口，公开配置示例默认关闭向量。请按需设置 `DSH_HOME`。保留 [共同作息](unified-life.md) 中的单一人格来源。
 3. 先验证模拟主人命令、夜间静默、记忆体检和服务日志，再测试实际收发。真实收件测试需使用自己的机器人和已授权的目标。
@@ -62,6 +66,7 @@ node tests/room-dining.mjs modules UTC
 node tests/qq-delivery.mjs
 node tests/wallet.mjs
 python3 -B tests/operations.py
+python3 -B tests/release-check.py
 python3 -B tests/panel-init.py
 python3 -B tests/fresh-install.py
 node benchmark/compare.mjs modules --strict

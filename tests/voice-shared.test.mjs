@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { isOwner } from '../aurabot-src/src/chat/access.js'
+import { checkShared } from '../tools/check-life.mjs'
 
 const src = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8')
 const root = mkdtempSync(join(tmpdir(), 'fish-voice-'))
@@ -33,6 +34,23 @@ test('仓库示例和新装默认卡完全相同，主对话与岛上使用同�
   assert.ok(cards.currentPersonaText('dafeiyu').startsWith(tone))
   assert.ok(core.townPersona().startsWith(tone))
   assert.equal(core.primaryModel(), 'offline/local')
+})
+
+test('本机巡检同时核对人格、模型、作息和心情，只输出布尔结果',()=>{
+  cards.seedPersonas()
+  const now=Date.parse('2026-12-28T08:59:59+08:00')
+  const state={config:structuredClone(defaults),purpose:{sleeping:true},mood:{value:53}}
+  const room={mood:53}, life={sleepWindow:['23:30','9:00']}
+  const read=()=>checkShared(core,state,room,life,now)
+  assert.deepEqual(read(),{sharedVoice:true,modelSelection:true,townRest:true,liveMood:true})
+  state.config.model.model='other'
+  state.config.persona.current='invalid/path'
+  assert.ok(Object.values(read()).every(v=>v===false))
+  state.config.persona.current='dafeiyu'
+  state.purpose.sleeping=false
+  room.mood=10
+  assert.deepEqual(read(),{sharedVoice:true,modelSelection:false,townRest:false,liveMood:false})
+  assert.doesNotMatch(JSON.stringify(read()),/fixture|other|offline|大肥鱼/)
 })
 
 test('运行中修改共享段对两个入口立即生效，私有段不会外传，重装不会覆盖用户编辑',()=>{
