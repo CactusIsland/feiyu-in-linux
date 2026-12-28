@@ -16,35 +16,26 @@
 | `package.json` | `login.mjs` 的 `qrcode` 依赖 |
 | `requirements.txt` | `vlog.py` / `upload.py` / `my_videos.py` 的 Python 依赖 |
 
-## 安装
+## 安装和登录
+
+从仓库根目录按 [B 站部署说明](../../docs/bilibili.md) 安装。该步骤将脚本和依赖放在同一目录，给示例服务设置 `BILI_DATA_DIR`，并说明如何以 `dsh` 身份扫码。新部署的登录文件为 `$DSH_HOME/bili-data/cookies.txt`，权限 600。模块仍兼容旧版的 `cookies_raw.txt`。
+
+下面的手工示例适用于新安装的脚本。先在同一个 Bash 终端设置目录和调用函数。已有部署请沿用实际路径和服务账号。
 
 ```bash
-cd tools/bili-data
-npm install
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-sudo apt install -y ffmpeg fonts-wqy-zenhei
+export BILI_DATA_DIR="$DSH_HOME/bili-data"
+run_bili_script() {
+  local script="$1"
+  shift
+  sudo -u dsh -H env DSH_HOME="$DSH_HOME" BILI_DATA_DIR="$BILI_DATA_DIR" \
+    "$BILI_DATA_DIR/.venv/bin/python" "$BILI_DATA_DIR/$script" "$@"
+}
 ```
-
-## 登录
-
-```bash
-BILI_DATA_DIR=/opt/bili-data node login.mjs
-# 用 B 站 App 扫 /opt/bili-data/login.png
-```
-
-成功后：
-
-```text
-/opt/bili-data/cookies.txt   (600)
-```
-
-`cookies_raw.txt` 是旧版路径，模块会兼容读取；新部署用 `cookies.txt`。
 
 ## vlog
 
 ```bash
-/opt/bili-data/.venv/bin/python vlog.py '{"text":"今天想说的内容","out":"/opt/bili-data/videos/test.mp4","bg":"/path/to/cover.jpg"}'
+run_bili_script vlog.py '{"text":"今天想说的内容"}'
 ```
 
 新布局：全屏模糊底 + 顶部主图 + 底部文字区；`bg` 可选，不填从图库随机取。左上角品牌名可用 `BILI_BRAND` 覆盖（默认 `大肥鱼`）。
@@ -58,16 +49,12 @@ BILI_DATA_DIR=/opt/bili-data node login.mjs
 
 ## 投稿
 
-```bash
-/opt/bili-data/.venv/bin/python upload.py '{"file":"/opt/bili-data/videos/test.mp4","title":"标题","desc":"简介","tags":["日常"],"tid":21}'
-```
-
-`bili-study` 模块里的 `bili_publish` 会调用它，必须传 `confirm=true`；标题/简介/标签会先过隐私检查，每天最多 2 条。`upload.py` 会自动抽第 1 秒做封面；传 `"dry":true` 只预上传不发布。
+先在 `$BILI_DATA_DIR/videos/` 里预览生成的文件。确认需要发布后，使用 `bili-study` 的 `bili_publish` 工具并显式传入 `confirm=true`。它会检查标题、简介和标签，每天最多 2 条。直接调用 `upload.py` 会跳过模块的确认环节。即使传 `"dry":true` 也会向平台预上传，请勿将它用于离线测试。
 
 ## 我的视频
 
 ```bash
-/opt/bili-data/.venv/bin/python my_videos.py
+run_bili_script my_videos.py
 ```
 
 输出 `bvid/aid/title/comments`。`bili-study` 的 `bili_my_videos` 工具和自动回复评论都用它。
@@ -76,7 +63,7 @@ BILI_DATA_DIR=/opt/bili-data node login.mjs
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `BILI_DATA_DIR` | `/opt/bili-data` | 脚本与数据目录 |
+| `BILI_DATA_DIR` | 未设置时回退到 `/opt/bili-data` | 新安装显式指定 `$DSH_HOME/bili-data`，服务与命令行保持一致 |
 | `BILI_COOKIE_FILE` | `$BILI_DATA_DIR/cookies.txt` | Cookie 文件 |
 | `BILI_PYTHON` | `$BILI_DATA_DIR/.venv/bin/python` | 运行 vlog/upload/my_videos 的 Python |
 | `BILI_IMAGE_DIR` | `$DSH_HOME/plugins-data/aurabot/imagegen` | vlog 背景图目录 |

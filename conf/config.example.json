@@ -63,13 +63,13 @@
   },
   "chatModels": {
     "privateDefault": {
-      "provider": "qwen",
-      "model": "deepseek-v4.1-flash",
+      "provider": "",
+      "model": "",
       "reasoningEffort": ""
     },
     "groupDefault": {
-      "provider": "qwen",
-      "model": "deepseek-v4.1-flash",
+      "provider": "",
+      "model": "",
       "reasoningEffort": ""
     },
     "privates": {},

@@ -10,6 +10,13 @@
 - 一个能跑 NapCat 的 Linux 环境（Xvfb）。
 - 一个域名或公网 IP（面板用；裸 IP 用自签证书也可以）。
 
+会话用量统计和 `/预算` 调用 `/usr/bin/python3`，需要系统环境中的 `zstandard`。在 Ubuntu 上安装并验证依赖，后面的检查命令还会用到 `jq`。
+
+```bash
+sudo apt install -y python3-zstandard jq
+/usr/bin/python3 -c 'import zstandard'
+```
+
 ## 1. 用户与目录
 
 ```bash
@@ -63,6 +70,8 @@ sudo chown -R dsh:dsh $DSH_HOME/plugins-data
 
 ## 5. 配置
 
+以下复制命令仅用于首次安装。已有部署请保留原配置，按需合并新字段。
+
 ```bash
 sudo cp conf/config.example.json $DSH_HOME/plugins-data/aurabot/config.json
 sudo chown dsh:dsh $DSH_HOME/plugins-data/aurabot/config.json
@@ -75,7 +84,7 @@ sudo chmod 640 $DSH_HOME/plugins-data/aurabot/config.json
 - `allow.private` / `allow.groups`
 - `snowluma.httpToken` 和 `snowluma.wsToken` 与所用网关对应，NapCat OneBot 也使用这两个字段。守护脚本单独使用本机令牌文件。
 - `bridge.token`（如果用桥接）
-- 模型 provider / model
+- 按 DSH 中可用的模型填写 `model.provider` 和 `model.model`。示例中的 `chatModels.privateDefault` 和 `chatModels.groupDefault` 留空，私聊和群聊都会继承主模型。已有的独立模型选择优先，升级时请保留这些设置。
 - `imageGen` / `bili` / `heybox` / `song` 的密钥（不用就保持空）
 
 安全默认值：
@@ -94,7 +103,7 @@ sudo chmod 640 $DSH_HOME/plugins-data/aurabot/config.json
 }
 ```
 
-先保持关闭并核对机器人账号和本人私聊范围。完成试运行后再开启实际投递。
+先保持关闭并核对机器人账号和本人私聊范围。使用 `node --test tests/fishplus/install-config.test.mjs` 可以离线验证仓库示例的默认开关和模型选择。
 
 ## 5.5 抖音（可选，高风险，默认关闭）
 
@@ -112,15 +121,7 @@ sudo chmod 640 $DSH_HOME/plugins-data/aurabot/config.json
 
 ## 5.6 B 站（可选）
 
-B 站能力见 [bilibili.md](bilibili.md)。登录/vlog/投稿脚本在 `tools/bili-data/`：
-
-```bash
-cd tools/bili-data
-npm install
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-BILI_DATA_DIR=/opt/bili-data node login.mjs
-```
+如需登录、生成 vlog 或投稿，按 [B 站部署说明](bilibili.md) 将脚本和依赖安装到 `$DSH_HOME/bili-data`，让服务和登录命令使用同一个 `BILI_DATA_DIR`。完成后从仓库根目录继续。已有独立部署请沿用原路径和参数。
 
 `cookies.txt` 权限 600，不要提交到 Git。`bili_publish` 需要 `confirm=true`；点赞/关注/评论/私信属于写操作，建议独立小号、低频。
 
@@ -219,7 +220,7 @@ sudo systemctl reload ssh
 
 ## 10. 守护与备份
 
-完成实际收发验证后再启用守护任务。它独立于聊天回复，可按告警条件发给已配置的主人。先验证收件人、网关和辅助服务，避免误报。
+先完成第 11 节的实际收发验证，再回到本节启用守护任务。它独立于聊天回复，可按告警条件发给已配置的主人。先验证收件人、网关和辅助服务，避免误报。
 
 ```bash
 sudo mkdir -p /opt/fish/scripts /opt/fish/backup
@@ -247,7 +248,11 @@ journalctl -u dsh-web -n 50 --no-pager
 tail -n 50 /var/log/napcat.log
 ```
 
-在主人私聊里发一条消息，确认能收到回复；再发 `/预算`、`/存档` 等命令确认模块加载。
+先保持 `enabled=false`、`dryRun=true`。总开关关闭时网关不会连接。可以在本机 DSH 的 Aurabot 扩展模拟测试中选择主人私聊，输入只读命令 `/鱼助手`，查看捕获的回复。模拟会实际执行扩展命令，请避开写操作和直接调用网关的工具。
+
+确认账号、白名单、模型和收件人后，再决定是否开启真实收发。只测试私聊时建议先关闭 `diary.enabled` 和 `qzoneSocial.enabled`，避免自动发空间日记、点赞或评论。真实 QQ 上的主人斜杠命令即使在 `dryRun=true` 时也可能发送回复。
+
+准备好后在本机 Aurabot 设置中保存 `enabled=true`、`dryRun=false`。若直接编辑运行配置，保存后运行 `sudo systemctl restart dsh-web`。确认网关显示 `connected` 后，在主人私聊里发送一条普通消息并确认收到回复，再发 `/预算`、`/存档` 验证会话用量和存档模块。
 
 ## 12. 升级与回滚
 
